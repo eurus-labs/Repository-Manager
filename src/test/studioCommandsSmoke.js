@@ -20,7 +20,7 @@ const asked = [];
 const shown = [];
 const reported = [];
 let progressHook;
-const answers = { quickPick: [], warning: [], info: [], input: [], save: [], open: [] };
+const answers = { quickPick: [], warning: [], info: [], input: [], save: [], open: [], error: [] };
 const fakeVscode = {
   commands: { registerCommand: (id, run) => { commands.set(id, run); return { dispose() {} }; } },
   window: {
@@ -38,7 +38,13 @@ const fakeVscode = {
       const answer = answers.info.shift();
       return Promise.resolve(typeof answer === 'function' ? answer(rest) : answer);
     },
-    showErrorMessage: async (message, options) => { asked.push(['error', message, options && options.detail]); },
+    showErrorMessage: (message, ...rest) => {
+      const options = rest.find(item => item && typeof item === 'object');
+      const buttons = rest.filter(item => typeof item === 'string');
+      asked.push(['error', message, options && options.detail, buttons]);
+      const answer = answers.error.shift();
+      return Promise.resolve(typeof answer === 'function' ? answer(buttons) : answer);
+    },
     withProgress: async (_options, task) => task({ report: value => { reported.push(value.message); progressHook?.(value.message); } }, { isCancellationRequested: false }),
     showTextDocument: async document => { shown.push(document); },
     registerCustomEditorProvider: (viewType) => { commands.set(`editor:${viewType}`, true); return { dispose() {} }; }
@@ -450,6 +456,89 @@ async function main() {
       const stoppedAtGate = await studio.run(gated, 'h', state => { gatedId = state.id; });
       assert.equal(stoppedAtGate.status, 'stopped', 'an approval answered after stop() went on');
       assert.equal(fs.existsSync(path.join(workspace, 'notes', 'gated.txt')), false);
+    }
+
+    // ---- Plan 11: Retry step and StudioRuns.retry / skip. A write fails because its path is a folder.
+    {
+      commands.clear();
+      const studio = registerStudio(context(), workspace);
+      const blocked = path.join(workspace, 'notes', 'blocked.txt');
+      const failing = { schema: 'repository-manager/workflow@1', id: 'fails', version: '1.0.0', title: 'Fails',
+        nodes: [{ id: 'w', type: 'file.write', title: 'Write', with: { path: 'notes/blocked.txt', content: 'fixed' } }] };
+      const failRun = async () => {
+        fs.mkdirSync(blocked, { recursive: true });
+        asked.length = 0;
+        answers.info.push('Run');
+        answers.warning.push('Approve');
+        // The notification is never answered: the run must not wait for it.
+        answers.error.push(() => new Promise(() => undefined));
+        return await studio.run(failing, 'h');
+      };
+      let failed = await failRun();
+      assert.equal(failed.status, 'failed');
+      const failure = asked.find(entry => entry[0] === 'error' && /^Fails failed:/.test(entry[1]));
+      assert.deepEqual(failure[3], ['Retry step'], 'the failed notification does not offer Retry step');
+
+      // A button drawn for another step is refused, and nothing changes.
+      await assert.rejects(studio.retry(failed.id, { node: 'elsewhere' }), /ended at "w"/);
+      await assert.rejects(studio.skip(failed.id, { node: 'elsewhere' }), /ended at "w"/);
+      assert.equal((await (await studio.runs()).load(failed.id)).status, 'failed');
+
+      // Retry drives the run to its end: the gate asks again, the log tells the retry first.
+      fs.rmSync(blocked, { recursive: true });
+      asked.length = 0;
+      answers.warning.push('Approve');
+      const entries = [];
+      const updates = [];
+      const retried = await studio.retry(failed.id, { node: 'w', onLog: entry => entries.push(entry.type), onUpdate: state => updates.push(state.status) });
+      assert.equal(retried.status, 'done');
+      assert.equal(fs.readFileSync(blocked, 'utf8'), 'fixed');
+      assert.equal(asked.filter(entry => entry[0] === 'warning').length, 1, 'the approval was not asked again');
+      assert.equal(entries[0], 'retry', 'the retry entry did not reach the caller');
+      assert.deepEqual([updates[0], updates[updates.length - 1]], ['running', 'done']);
+      assert.ok((await (await studio.runs()).readLog(failed.id)).some(entry => entry.type === 'retry' && entry.by === 'person'));
+      await assert.rejects(studio.retry(failed.id), /done/);
+      await assert.rejects(studio.skip(failed.id), /done/);
+      await assert.rejects(studio.retry('no-such-run'), /ENOENT/);
+
+      // Skip: the failed step is marked skipped and the run ends done.
+      fs.rmSync(blocked, { force: true });
+      failed = await failRun();
+      assert.equal(failed.status, 'failed');
+      const skipped = await studio.skip(failed.id, { node: 'w' });
+      assert.deepEqual([skipped.status, skipped.nodes.w.status], ['done', 'skipped']);
+      assert.equal(fs.statSync(blocked).isDirectory(), true, 'a skipped step ran');
+
+      // The notification's Retry step goes on at once, without being awaited by the run.
+      fs.rmSync(blocked, { recursive: true, force: true });
+      fs.mkdirSync(blocked, { recursive: true });
+      asked.length = 0;
+      answers.info.push('Run');
+      answers.warning.push('Approve', 'Approve');
+      answers.error.push(() => { fs.rmSync(blocked, { recursive: true }); return 'Retry step'; });
+      const store = await studio.runs();
+      const before = new Set((await store.list()).map(run => run.id));
+      const viaNotification = await studio.run(failing, 'h');
+      assert.equal(viaNotification.status, 'failed', 'the run waited for its notification');
+      const deadline = Date.now() + 3000;
+      let latest = viaNotification;
+      while (latest.status !== 'done' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 20)); latest = await store.load(viaNotification.id); }
+      assert.equal(latest.status, 'done', 'Retry step did not run the step again');
+      assert.ok(!before.has(viaNotification.id));
+      assert.equal(fs.readFileSync(blocked, 'utf8'), 'fixed');
+
+      // A run being retried is not retried again: the second click is refused while the first waits at the gate.
+      fs.rmSync(blocked, { force: true });
+      failed = await failRun();
+      fs.rmSync(blocked, { recursive: true });
+      let release;
+      answers.warning.push(() => new Promise(resolve => { release = resolve; }));
+      const first = studio.retry(failed.id);
+      await assert.rejects(studio.retry(failed.id), /already going on/);
+      await assert.rejects(studio.skip(failed.id), /already going on/);
+      while (!release) { await new Promise(resolve => setTimeout(resolve, 5)); }
+      release('Approve');
+      assert.equal((await first).status, 'done');
     }
 
     console.log('Studio commands smoke passed');

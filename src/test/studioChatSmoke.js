@@ -648,6 +648,104 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(workspace, 'notes', 'summary.md'), 'utf8'), 'A short summary.');
   }
 
+  // ---- Plan 11: Retry and Skip on the card of a failed run. The same card goes live again, the chat locks
+  // ---- while the run goes on, and the saved chat keeps one run card.
+  {
+    const memento = () => { const values = new Map(); return { get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }; };
+    const context = {
+      subscriptions: [], extensionUri: fileUri(path.resolve(__dirname, '../..')),
+      storageUri: fileUri(path.join(base, 'storage-retry')), globalStorageUri: fileUri(path.join(base, 'global-retry')),
+      globalState: memento(), workspaceState: memento(), extension: { packageJSON: { version: '3.5.0' } }
+    };
+    const studio = registerStudio(context, workspace);
+    const store = await studio.runs();
+    const provider = new StudioChatProvider(context, studio, workspace);
+    const posted = [];
+    provider.resolveWebviewView({ webview: { options: {}, html: '', cspSource: 'csp', asWebviewUri: uri => uri,
+      postMessage: async message => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: () => undefined } });
+    const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
+    const last = () => posted[posted.length - 1];
+    const cards = () => last().messages.filter(item => item.role === 'run');
+    const card = () => cards().pop()?.run;
+    const blocked = path.join(workspace, 'notes', 'chat-blocked.md');
+    const draft = async nodes => {
+      lmReplies.push({ reply: 'A plan.', workflow: plan({ inputs: undefined, types: undefined, prompts: undefined, nodes, edges: nodes.length > 1 ? [{ from: nodes[0].id, to: nodes[1].id }] : [] }) });
+      await provider.receive({ type: 'send', text: 'Write a note' });
+      const proposed = last().messages.filter(item => item.draft).pop();
+      if (proposed.draft.status === 'proposed') { await provider.receive({ type: 'accept', id: proposed.id }); }
+    };
+    const failOnce = async () => {
+      fs.mkdirSync(blocked, { recursive: true });
+      answers.info.push('Run');
+      answers.warning.push('Approve');
+      await provider.receive({ type: 'run' });
+      await settle(150);
+    };
+    const write = { id: 'write', type: 'file.write', title: 'Write', with: { path: 'notes/chat-blocked.md', content: 'hello' } };
+    await provider.receive({ type: 'ready' });
+    await draft([write]);
+
+    // A failed run's card offers Retry and Skip for the step it ended at.
+    await failOnce();
+    assert.equal(card().status, 'failed');
+    assert.deepEqual(card().recovery, { node: 'write', title: 'Write' });
+    assert.equal(last().busy, null);
+    const runId = card().id;
+
+    // Retry: the chat locks, the same card goes live and ends done, and the card offers nothing more.
+    fs.rmSync(blocked, { recursive: true });
+    let seen;
+    answers.warning.push(async () => {
+      seen = { busy: last().busy, status: card().status, recovery: card().recovery, count: cards().length };
+      return 'Approve';
+    });
+    await provider.receive({ type: 'retryRun', id: runId, node: 'write' });
+    await settle(150);
+    assert.deepEqual(seen, { busy: 'running', status: 'waiting', recovery: undefined, count: 1 }, 'the card did not go live again');
+    assert.equal(last().busy, null, 'the chat stayed locked');
+    assert.deepEqual([card().status, card().id, cards().length, card().recovery], ['done', runId, 1, undefined]);
+    assert.deepEqual(card().steps.map(step => [step.id, step.outcome]), [['write', 'done']]);
+    assert.equal(fs.readFileSync(blocked, 'utf8'), 'hello');
+    const kept = (await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.role === 'run');
+    assert.deepEqual([kept.length, kept[0].run.status, kept[0].run.id], [1, 'done', runId], 'the saved chat does not keep one run card');
+    assert.ok((await store.readLog(runId)).some(entry => entry.type === 'retry'));
+
+    // Skip: the failed step is skipped, the run ends done.
+    fs.rmSync(blocked, { force: true });
+    await failOnce();
+    assert.equal(card().status, 'failed');
+    assert.equal(cards().length, 2, 'a second run is a second card');
+    const second = card().id;
+    await provider.receive({ type: 'skipRun', id: second, node: 'write' });
+    await settle(150);
+    assert.deepEqual([card().status, card().id, cards().length], ['done', second, 2]);
+    assert.deepEqual(card().steps.map(step => step.outcome), ['skipped']);
+    assert.equal(fs.statSync(blocked).isDirectory(), true, 'a skipped step ran');
+
+    // Skip is refused when a later step reads the output: the card says so, and the engine refuses a forced click.
+    fs.rmSync(blocked, { recursive: true });
+    const reader = { id: 'echo', type: 'file.write', title: 'Echo', with: { path: 'notes/echo.md', content: '${write.output.path}' } };
+    await draft([write, reader]);
+    await failOnce();
+    assert.match(card().recovery.skipRefused, /^Skip is not possible: Echo uses this step's output\. Retry it, or start a new run\.$/);
+    const refusedId = card().id;
+    posted.length = 0;
+    await provider.receive({ type: 'skipRun', id: refusedId, node: 'write' });
+    await settle(100);
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /Skip is not possible: Echo/);
+    assert.deepEqual([card().status, last().busy], ['failed', null]);
+    // A card for another step than the run ended at is refused too.
+    posted.length = 0;
+    await provider.receive({ type: 'retryRun', id: refusedId, node: 'echo' });
+    await settle(60);
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /ended at "write"/);
+    // A run that is not in this chat does nothing but say so.
+    posted.length = 0;
+    await provider.receive({ type: 'retryRun', id: 'no-such-run' });
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /no longer in this chat/);
+    fs.rmSync(blocked, { recursive: true, force: true });
+    asked.length = 0;
+  }
 
   // ---- Plan 9: the planner picks the right steps and writes checkable criteria.
   {

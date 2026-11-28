@@ -2,7 +2,7 @@
  * The Runs view's page (docs/agent-studio.md, phase 3): the summary, filters, the list of runs and
  * one run's timeline, rendered whole by the host. No `vscode` here, so tests render it directly.
  */
-import { RunState } from './engine';
+import { RecoveryOptions, RunState } from './engine';
 import { formatDuration, matchesFilter, RunRecord, RunsFilter, RunTimeline, summarizeRuns, TimelineNode } from './runsReport';
 
 /** At most this many runs are listed; the summary counts every run it was given. */
@@ -11,7 +11,8 @@ export const RUNS_LISTED = 100;
 export interface RunsPageModel {
   records: RunRecord[];
   filter: RunsFilter;
-  selected?: { record: RunRecord; timeline: RunTimeline };
+  /** `actions`: what a failed or stopped run offers (the step it ended at, and why Skip is refused), when anything. */
+  selected?: { record: RunRecord; timeline: RunTimeline; actions?: RecoveryOptions };
   nonce: string;
   cspSource: string;
 }
@@ -64,16 +65,17 @@ function nodeHtml(node: TimelineNode, runId: string): string {
   // Not run yet (pending, or waiting at its gate) is not the same as a time the log lacks.
   const ran = node.runs > 0 || node.executionMs !== undefined;
   const facts = [
-    ran ? `ran ${node.runs} time${node.runs === 1 ? '' : 's'}${node.runs > 1 ? ` (${node.runs - 1} retr${node.runs === 2 ? 'y' : 'ies'})` : ''}` : node.outcome === 'skipped' ? 'skipped' : node.outcome === 'pending' || node.outcome === 'waiting' ? 'not run yet' : 'runs: no data',
+    ran ? `ran ${node.runs} time${node.runs === 1 ? '' : 's'}${node.runs > 1 ? ` (${node.runs - 1} retr${node.runs === 2 ? 'y' : 'ies'})` : ''}` : node.outcome === 'skipped' ? (node.skippedBy ? 'Skipped by you' : 'skipped') : node.outcome === 'pending' || node.outcome === 'waiting' ? 'not run yet' : 'runs: no data',
     ...(ran ? [`executing: ${formatDuration(node.executionMs)}`] : []),
     // Shown only for a node that waited (or waits now): one that never asked a person has no wait.
     ...(node.waitingNow ? ['waiting for you now'] : node.waitingMs !== undefined || node.waitingUnknown ? [`waiting for you: ${formatDuration(node.waitingMs)}`] : []),
-    ...(node.verdict ? [`verification: ${VERDICTS[node.verdict] ?? node.verdict}`] : [])
+    ...(node.verdict ? [`verification: ${VERDICTS[node.verdict] ?? node.verdict}`] : []),
+    ...(node.skippedBy && ran ? ['Skipped by you'] : [])
   ];
   const recovered = node.recovered
     ? `<p class="warning">VS Code closed while it ran. ${node.recovered.restored.length ? `Put back: ${node.recovered.restored.map(escape).join(', ')}.` : 'Nothing needed undoing.'}${node.recovered.kept.length ? ` Changed since, left as they are: ${node.recovered.kept.map(escape).join(', ')}.` : ''}</p>` : '';
   return `<li class="node outcome-${escape(node.outcome)}">
-      <div><strong>${escape(node.title ?? node.node)}</strong>${node.type ? ` <span class="muted">${escape(node.type)}</span>` : ''} <span class="status status-${escape(node.outcome)}">${escape(node.outcome)}</span></div>
+      <div><strong>${escape(node.title ?? node.node)}</strong>${node.type ? ` <span class="muted">${escape(node.type)}</span>` : ''} <span class="status status-${escape(node.outcome)}">${escape(node.outcome)}</span>${node.history ? ` <span class="muted history">${escape(node.history.join(', '))}</span>` : ''}</div>
       <div class="muted">${facts.map(escape).join(' · ')}</div>
       ${node.error ? `<p class="error">${escape(node.error)}</p>` : ''}${recovered}
       ${node.result ? `<details class="result" data-key="${escape(`${runId}/${node.node}`)}"><summary>Result${node.truncated ? ' (first part; Open raw log has all of it)' : ''}</summary><pre>${escape(node.result)}</pre></details>` : ''}
@@ -82,7 +84,8 @@ function nodeHtml(node: TimelineNode, runId: string): string {
 
 function detailHtml(model: RunsPageModel): string {
   if (!model.selected) { return ''; }
-  const { record: { state }, timeline } = model.selected;
+  const { record: { state }, timeline, actions } = model.selected;
+  const recover = actions && actions.unavailable === undefined && (state.status === 'failed' || state.status === 'stopped') ? actions : undefined;
   return `<section class="detail" aria-label="Run">
     <h2>${escape(state.workflow.title)} <span class="muted">${escape(state.workflow.version)}</span></h2>
     <p><span class="status status-${escape(statusLabel(state))}">${escape(statusLabel(state))}</span> · started ${escape(state.startedAt.replace('T', ' ').slice(0, 19))} UTC · executing ${formatDuration(timeline.executionMs)} · waiting for you ${timeline.nodes.some(node => node.waitingNow) ? 'now (no total yet)' : formatDuration(timeline.waitingMs)}</p>
@@ -91,8 +94,11 @@ function detailHtml(model: RunsPageModel): string {
     <div class="actions">
       ${state.status === 'running' ? `<button type="button" data-action="stop" data-run="${escape(state.id)}" title="Stops the run at its next step boundary, like Cancel on its notification">Stop</button>` : ''}
       ${state.status === 'waiting' ? `<button type="button" data-action="resume" data-run="${escape(state.id)}">Resume: ${escape(state.waiting?.title ?? 'answer')}</button>` : ''}
+      ${recover ? `<button type="button" data-action="retry" data-run="${escape(state.id)}" data-node="${escape(recover.node)}">Retry ${escape(recover.title)}</button>
+      <button type="button" data-action="skip" data-run="${escape(state.id)}" data-node="${escape(recover.node)}"${recover.skipRefused ? ` disabled title="${escape(recover.skipRefused)}"` : ''}>Skip ${escape(recover.title)}</button>` : ''}
       <button type="button" data-action="rawLog" data-run="${escape(state.id)}">Open raw log</button>
     </div>
+    ${recover?.skipRefused ? `<p class="muted">${escape(recover.skipRefused)}</p>` : ''}
     <ol class="timeline">${timeline.nodes.map(node => nodeHtml(node, state.id)).join('')}</ol>
   </section>`;
 }
@@ -149,7 +155,7 @@ export function renderRunsPage(model: RunsPageModel): string {
     window.addEventListener('scroll', keep, { passive: true });
     document.addEventListener('click', event => {
       const target = event.target.closest('[data-action]');
-      if (target) { vscode.postMessage({ type: target.dataset.action, run: target.dataset.run }); }
+      if (target && !target.disabled) { vscode.postMessage({ type: target.dataset.action, run: target.dataset.run, node: target.dataset.node }); }
     });
     document.addEventListener('change', event => {
       const target = event.target.closest('[data-filter]');

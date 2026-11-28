@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **See a run live in the workflow diagram.** An open workflow diagram marks each step of its running (or waiting) run as running with its time, waiting for you, done, failed, skipped or not started, with a word as well as a colour. A banner shows which run it is, "Step k of n" and when it started, with **Stop** and **Open in Runs**. A failed step shows its error. You can keep editing: the banner says the run uses the copy it started with, and names the steps the file no longer has.
 - The **Runs view updates while a run goes on**, whether it was started from the chat, the editor, Run Workflow… or Resume, and a running run has **Stop**. Stop cancels the run the same way as the notification's Cancel.
+- **Retry or skip the step a run failed or stopped at.** A failed, stopped or interrupted run now offers **Retry** and **Skip** for the step it ended at, in the Runs view, on the chat's run card, and (Retry) on the "failed" notification. Steps already done are kept, a step that writes or sends asks again before it runs, and the run uses the workflow it started with, so a changed file does not matter. Skip is shown disabled, with the reason, when a later step uses the step's output. The Runs view lists a retried step as "failed, retried, done" and a skip by you as "Skipped by you".
 
 ### Changed
 

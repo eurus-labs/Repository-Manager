@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { recoverInterruptedSteps, RunLogEntry, RunState, RunStore, WorkflowEngine, workflowEffects, workflowModels, workflowSkills } from './engine';
+import { recoverInterruptedSteps, recoveryOptions, RunLogEntry, RunState, RunStore, WorkflowEngine, workflowEffects, workflowModels, workflowSkills } from './engine';
 import { activityLine } from './runsReport';
 import { skillSources, StudioSkills, studioSkills } from './githubSkills';
 import { approveChecks, codeServices } from './codeHost';
@@ -39,6 +39,13 @@ export interface RunOptions {
   signal?: CancelSignal;
 }
 
+/** What `retry` and `skip` may add to `RunOptions`: the step the person was shown, and a view of the run's states. */
+export interface RecoverOptions extends RunOptions {
+  /** The step the person's button was drawn for: a run that has ended elsewhere since is refused. */
+  node?: string;
+  onUpdate?(state: RunState): void;
+}
+
 /** What the Studio Chat uses to run a plan the way Run Workflow… runs a file. */
 export interface StudioRuns {
   steps: Map<string, StepDefinition>;
@@ -55,6 +62,14 @@ export interface StudioRuns {
   stop(runId: string): boolean;
   /** Takes a waiting run up again (asks at its gate or review), with the workflow as it was when it started. */
   resume(id: string): Promise<RunState | undefined>;
+  /**
+   * Retries the step a failed or stopped run ended at, with the workflow as it was when the run started,
+   * then goes on (plan 11). Every entry of this run's log, the retry's own included, reaches `onLog`.
+   * Throws the reason when the run cannot be retried, or is going on in this window already.
+   */
+  retry(id: string, options?: RecoverOptions): Promise<RunState | undefined>;
+  /** Skips that step instead, when no later step reads its output, and goes on. Refuses as `retry` does. */
+  skip(id: string, options?: RecoverOptions): Promise<RunState | undefined>;
   /** Opens a run's state and log as JSON, for investigating. */
   openLog(id: string): Promise<void>;
   /** Where a code step runs its skills' scripts now (the setting, and whether a container engine answers). */
@@ -261,7 +276,16 @@ export function registerStudio(context: vscode.ExtensionContext, workspaceRoot: 
           .then(async answer => { if (answer === open && result) { await vscode.window.showTextDocument(vscode.Uri.file(result)); } })
           .catch(() => undefined);
       } else if (current.status === 'failed') {
-        void vscode.window.showErrorMessage(`${workflow.title} failed: ${current.error ?? 'unknown error'}`);
+        // A button to try the step again, not awaited: the run (and the chat) must not wait for the notification.
+        const options = recoveryOptions(current, workflow);
+        const again = 'Retry step';
+        const failedRun = current.id;
+        void Promise.resolve(vscode.window.showErrorMessage(`${workflow.title} failed: ${current.error ?? 'unknown error'}`, ...(options.unavailable === undefined ? [again] : [])))
+          .then(async answer => {
+            if (answer !== again || options.unavailable !== undefined) { return; }
+            await recoverRun('retry', failedRun, { node: options.node });
+          })
+          .catch(error => { void vscode.window.showErrorMessage(`Could not retry: ${error instanceof Error ? error.message : String(error)}`); });
       } else if (current.status === 'stopped') {
         void vscode.window.showInformationMessage(`${workflow.title} stopped: ${current.error ?? ''}`);
       }
@@ -299,6 +323,27 @@ export function registerStudio(context: vscode.ExtensionContext, workspaceRoot: 
     if (state.status !== 'waiting') { return state; }
     return await drive(await store.loadWorkflow(id), state);
   };
+  /** Runs that are being retried or skipped, from the click until `drive` has them: no second one starts in between. */
+  const claimed = new Set<string>();
+  const recoverRun = async (kind: 'retry' | 'skip', id: string, options?: RecoverOptions): Promise<RunState | undefined> => {
+    if (driving.has(id) || claimed.has(id)) { throw new Error('That run is already going on in this window.'); }
+    claimed.add(id);
+    try {
+      await recovered();
+      const state = await store.load(id);
+      const workflow = await store.loadWorkflow(id);
+      // The engine logs before `drive` listens: the caller gets that entry here, in its place.
+      const forward = store.onLog((runId, entry) => {
+        if (runId !== id) { return; }
+        try { options?.onLog?.(entry); } catch (error) { console.error('[RepositoryManager] Studio run listener:', error); }
+      });
+      let next: RunState;
+      try { next = kind === 'retry' ? await engine.retry(state, workflow, options?.node) : await engine.skip(state, workflow, options?.node); } finally { forward.dispose(); }
+      return await drive(workflow, next, options?.onUpdate, options);
+    } finally { claimed.delete(id); }
+  };
+  const retry = (id: string, options?: RecoverOptions) => recoverRun('retry', id, options);
+  const skip = (id: string, options?: RecoverOptions) => recoverRun('skip', id, options);
   const openLog = async (id: string): Promise<void> => {
     const state = await store.load(id).catch(() => undefined);
     const log = (await store.readLog(id)).map(entry => JSON.stringify(entry)).join('\n');
@@ -450,5 +495,5 @@ export function registerStudio(context: vscode.ExtensionContext, workspaceRoot: 
     return probe.value;
   };
   const scriptRunner = async () => (await chooseRunner(parseSetting(vscode.workspace.getConfiguration('repositoryManager').get<unknown>('studio.skillScripts')), detect)).mode;
-  return { steps, skills, run, runs: async () => { await recovered(); return store; }, stop, resume, openLog, scriptRunner };
+  return { steps, skills, run, runs: async () => { await recovered(); return store; }, stop, resume, retry, skip, openLog, scriptRunner };
 }

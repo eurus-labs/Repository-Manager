@@ -1038,12 +1038,63 @@ people by chat or email, before any usage data; see Risks.)*
   which calls `StudioRuns.stop(runId)`: the same cancel as the notification's
   Cancel and the chat's Stop, for a run this window is driving (the run is
   stopped at its next step boundary; the code step's undo is unchanged).
+- **Retry or skip the step a run ended at** *(3.15.0, plan 11,
+  `docs/plans/plan-11-studio-run-retry-skip.md`)*. A failed or stopped run
+  (an interrupted one is a failed run) offers **Retry <step>** and
+  **Skip <step>** in the Runs detail, on the Studio Chat's run card, and
+  **Retry step** on the "… failed" notification (not awaited). They use the
+  workflow the run saved when it started, never the current file: to change
+  a step, edit the file and start a new run. Only the step the run ended at
+  can be retried or skipped: the failed step, or for a stopped run the first
+  step in run order that is not done or skipped. Every step already done
+  keeps its output.
+  - `WorkflowEngine.retry(state, workflow, node?)` sets the step pending,
+    clears the run's error, removes that step's gate or effect answer (so it
+    asks again), keeps a code step's attempts and feedback, sets the run
+    running and logs `{ type: 'retry', node, by: 'person' }`; `continue`
+    goes on as after Resume. `skip` marks the step skipped, logs
+    `{ type: 'skip', node, by: 'person' }` and sets the run running; steps
+    reached only through an edge from it are then skipped by the engine's
+    existing rule. Both also clear `state.interrupted`: a run taken up again
+    is no longer one that was interrupted (its `recovered` log entry stays).
+    Both refuse a `running`, `waiting` or `done` run, and a `node` that is
+    not the step the run ended at (the step the person's button was drawn
+    for), changing neither state nor log. `recoveryOptions(state, workflow)`
+    gives the step and the reason Skip is refused, for the buttons.
+  - **Skip is refused when a later step reads the step's output** (in
+    `with`, `forEach`, or an edge condition): "Skip is not possible: <titles>
+    use this step's output. Retry it, or start a new run." The button is
+    shown disabled with that reason as its title and as a line of text.
+  - `StudioRuns.retry(runId, options)` and `skip` load the run and its saved
+    workflow, call the engine, then drive the run as Resume does (progress
+    notification, Stop, the done handling). A run already being driven in
+    this window is refused. `options.onLog` also receives the `retry` or
+    `skip` entry, and `options.node` is the step the person was shown.
+  - The Runs timeline lists a retried step as "failed, retried, done" and a
+    skip by the person as "Skipped by you", apart from "skipped" for an edge
+    condition that was not met. The completion rate counts a run by its final
+    status, as before.
+  - The chat's card goes live again (the same card, not a second one), the
+    chat locks while the run goes on, and the card's steps come from the
+    run's saved workflow. A Retry or Skip started elsewhere (the notification,
+    the Runs view) does not update a card the chat started earlier: it keeps
+    showing the failure, and its buttons are refused with the reason.
+  - A retried `forEach` step runs all its items again, as a first run
+    would; `file.write` rewrites the same targets, and a code step's review
+    shows its changes again. A step with an effect asks again before it runs.
+  - Not verified until run in VS Code: retrying a real code step after a
+    model failure.
 - Tested by `src/test/studioRunsSmoke.js` (real engine runs, and logs with
   known times), `src/test/studioRunsLiveSmoke.js` (the live redraw, throttle,
   hidden view and disposal), `src/test/studioEditorLiveSmoke.js` (the
   diagram's run state, earlier version, Stop and disposal) and
   `src/test/studioRunsUi.js` / `src/test/studioEditorUi.js` (the real
-  providers in Chromium under their Content Security Policy).
+  providers in Chromium under their Content Security Policy). Retry and Skip
+  are tested in `src/test/studioEngineSmoke.js` (engine),
+  `src/test/studioCommandsSmoke.js` (`StudioRuns`, the notification),
+  `src/test/studioChatSmoke.js` (the card) and the two UI tests (screenshots
+  `53-studio-run-failed-actions.png`, `53-studio-run-skip-refused.png`,
+  `54-studio-chat-run-failed-actions.png`, `54-studio-chat-run-skip-refused.png`).
 
 ## Phases
 

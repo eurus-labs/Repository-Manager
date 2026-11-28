@@ -501,6 +501,69 @@ async function main() {
       assert.equal(await light.isDisabled('#message'), false);
     }
 
+    // Plan 11: the card of a failed run offers Retry and Skip for the step it ended at. The run is scripted:
+    // it fails at its last step; `runs()` gives the saved state and workflow the card reads its buttons from.
+    for (const reading of [false, true]) {
+      const control = { calls: [], hold: true };
+      let savedFlow;
+      let finalState;
+      const at = seconds => new Date(Date.now() - seconds * 1000).toISOString();
+      const failing = { ...runs,
+        run: async (workflow, _hash, onUpdate, options) => {
+          savedFlow = reading ? { ...workflow, nodes: [...workflow.nodes, { id: 'report', type: 'file.write', title: 'Report', with: { path: 'notes/report.md', content: '${fix.output.summary}' } }], edges: [...workflow.edges, { from: 'fix', to: 'report' }] } : workflow;
+          const state = { id: 'run-failed', status: 'running', nodes: {}, approvals: {}, criteria: workflow.criteria };
+          onUpdate({ ...state });
+          for (const [seconds, entry] of [[40, { type: 'node', node: 'summarize' }], [30, { type: 'done', node: 'summarize' }], [29, { type: 'node', node: 'write' }], [28, { type: 'done', node: 'write' }],
+            [20, { type: 'node', node: 'fix' }], [2, { type: 'finish', status: 'failed', node: 'fix', error: 'The model did not answer.' }]]) { options.onLog({ at: at(seconds), ...entry }); }
+          finalState = { ...state, status: 'failed', error: 'fix: The model did not answer.', nodes: { summarize: { status: 'done' }, write: { status: 'done' }, fix: { status: 'failed', error: 'The model did not answer.' }, ...(reading ? { report: { status: 'pending' } } : {}) } };
+          onUpdate(finalState);
+          return finalState;
+        },
+        runs: async () => ({ load: async () => finalState, loadWorkflow: async () => savedFlow, readLog: async () => [] }),
+        retry: async (id, options) => {
+          control.calls.push(['retry', id, options.node]);
+          options.onLog({ at: at(0), type: 'retry', node: 'fix', by: 'person' });
+          const again = { ...finalState, status: 'running', error: undefined, nodes: { ...finalState.nodes, fix: { status: 'pending' } } };
+          options.onUpdate(again);
+          options.onLog({ at: at(0), type: 'node', node: 'fix' });
+          while (control.hold) { await new Promise(resolve => setTimeout(resolve, 20)); }
+          finalState = { ...again, status: 'done', nodes: { summarize: { status: 'done' }, write: { status: 'done' }, fix: { status: 'done' } } };
+          options.onUpdate(finalState);
+          return finalState;
+        },
+        skip: async (id, options) => { control.calls.push(['skip', id, options.node]); return finalState; }
+      };
+      const failedPage = await open({ runs: failing, height: 640 });
+      await startRun(failedPage);
+      await failedPage.locator('.card.run[data-run="failed"] .run-actions').waitFor();
+      assert.deepEqual(await failedPage.locator('.run-actions button').allTextContents(), ['Retry Fix the parser', 'Skip Fix the parser']);
+      assert.equal(await failedPage.isDisabled('.run-actions button[data-action="retryRun"]'), false);
+      const skipButton = failedPage.locator('.run-actions button[data-action="skipRun"]');
+      assert.equal(await skipButton.isDisabled(), reading);
+      if (reading) {
+        assert.equal(await skipButton.getAttribute('title'), 'Skip is not possible: Report uses this step\'s output. Retry it, or start a new run.');
+        assert.match(await failedPage.textContent('[data-skip-refused]'), /^Skip is not possible: Report uses this step's output\./);
+      } else {
+        assert.equal(await failedPage.locator('[data-skip-refused]').count(), 0);
+      }
+      await failedPage.evaluate(() => { const thread = document.getElementById('thread'); thread.scrollTop = thread.scrollHeight; });
+      await snap(failedPage, reading ? '54-studio-chat-run-skip-refused' : '54-studio-chat-run-failed-actions');
+      assert.equal(await failedPage.textContent('#send'), 'Send');
+      if (reading) { continue; }
+      // Retry: the same card goes live again and the chat locks; the buttons are gone while it runs.
+      await failedPage.click('.run-actions button[data-action="retryRun"]');
+      await failedPage.locator('.card.run[data-run="running"]').waitFor();
+      assert.equal(await failedPage.locator('.run-actions').count(), 0, 'Retry and Skip stayed on a running card');
+      assert.equal(await failedPage.textContent('#send'), 'Stop');
+      assert.equal(await failedPage.locator('.card.run').count(), 1, 'a second run card was added');
+      assert.deepEqual(control.calls, [['retry', 'run-failed', 'fix']]);
+      control.hold = false;
+      await failedPage.locator('.card.run[data-run="done"]').waitFor();
+      assert.equal(await failedPage.locator('.run-actions').count(), 0);
+      assert.equal(await failedPage.locator('.card.run').count(), 1);
+      assert.equal(await failedPage.textContent('#send'), 'Send');
+    }
+
     // Plan 7: files and folders attached to the chat. A Git work tree, so a Git-ignored file can be flagged.
     {
       const ws = path.join(base, 'attach-workspace');

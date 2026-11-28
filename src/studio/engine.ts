@@ -7,7 +7,7 @@
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { condition, resolve, Scope } from './expressions';
+import { condition, referenceRoot, referencesIn, resolve, Scope } from './expressions';
 import { CancelSignal, CodeServices, StepContext, StepDefinition, StepError, StudioModel } from './steps';
 import { runOrder, Workflow, WorkflowNode } from './workflow';
 import { LoadedSkill } from './skills';
@@ -252,6 +252,33 @@ export function workflowEffects(workflow: Workflow, steps: Map<string, StepDefin
   return { promptNodes, effects, gates };
 }
 
+/**
+ * What a person can do about the step a failed or stopped run ended at (plan 11): the step, and why
+ * skipping it is refused (a later step reads its output). Or why neither is possible. Read from the
+ * run's own copy of the workflow; never changes anything.
+ */
+export type RecoveryOptions = { node: string; title: string; skipRefused?: string; unavailable?: undefined } | { unavailable: string };
+
+export function recoveryOptions(state: RunState, workflow: Workflow): RecoveryOptions {
+  if (state.status !== 'failed' && state.status !== 'stopped') {
+    return { unavailable: `A run that is ${state.status} cannot be retried or skipped: only a failed or stopped run can.` };
+  }
+  const order = runOrder(workflow);
+  // A failed run ended at its failed step; a stopped one (or one cut short) at the first step not done or skipped.
+  const node = order.find(id => state.nodes[id]?.status === 'failed') ?? order.find(id => !['done', 'skipped'].includes(state.nodes[id]?.status ?? 'pending'));
+  if (!node) { return { unavailable: 'Every step of this run is done or skipped, so there is no step to retry or skip.' }; }
+  const titleOf = (id: string) => workflow.nodes.find(candidate => candidate.id === id)?.title ?? id;
+  const later = new Set(order.slice(order.indexOf(node) + 1));
+  const reads = (value: unknown): boolean => referencesIn(value).some(reference => { try { return referenceRoot(reference) === node; } catch { return false; } });
+  // An edge's condition is read when its target is considered, and only for an edge that starts at a step that is done.
+  const users = workflow.nodes.filter(candidate => later.has(candidate.id) && (reads(candidate.with) || reads(candidate.forEach)
+    || (workflow.edges ?? []).some(edge => edge.to === candidate.id && edge.from !== node && reads(edge.when))));
+  return {
+    node, title: titleOf(node),
+    ...(users.length ? { skipRefused: `Skip is not possible: ${users.map(user => user.title ?? user.id).join(', ')} ${users.length === 1 ? 'uses' : 'use'} this step's output. Retry it, or start a new run.` } : {})
+  };
+}
+
 export class WorkflowEngine {
   constructor(private readonly options: EngineOptions) {}
 
@@ -326,6 +353,53 @@ export class WorkflowEngine {
     }
     await this.save(state);
     return state;
+  }
+
+  /** Checks that a person may retry or skip, and which step; throws the reason otherwise. Changes nothing. */
+  private recoverable(state: RunState, workflow: Workflow, node: string | undefined, skipping: boolean): string {
+    const options = recoveryOptions(state, workflow);
+    if (options.unavailable !== undefined) { throw new StepError(options.unavailable); }
+    if (node !== undefined && node !== options.node) {
+      throw new StepError(`Only the step the run ended at can be ${skipping ? 'skipped' : 'retried'}: this run ended at "${options.node}", not "${node}".`);
+    }
+    if (skipping && options.skipRefused) { throw new StepError(options.skipRefused); }
+    return options.node;
+  }
+
+  /**
+   * Runs the step a failed or stopped run ended at again (plan 11). Its earlier gate or effect answer is
+   * removed, so it asks again; its attempts and feedback stay. Then `continue` goes on, as after a resume.
+   * `node` is the step the person was shown: a run that has moved on since is refused.
+   */
+  async retry(state: RunState, workflow: Workflow, node?: string): Promise<RunState> {
+    const id = this.recoverable(state, workflow, node, false);
+    state.nodes[id] = { status: 'pending' };
+    delete state.approvals[id];
+    this.reopen(state);
+    await this.options.store.log(state.id, { type: 'retry', node: id, by: 'person' });
+    await this.save(state);
+    return state;
+  }
+
+  /**
+   * Marks the step a failed or stopped run ended at as skipped by the person, and lets the run go on.
+   * Refused when a later step reads its output.
+   */
+  async skip(state: RunState, workflow: Workflow, node?: string): Promise<RunState> {
+    const id = this.recoverable(state, workflow, node, true);
+    state.nodes[id] = { status: 'skipped' };
+    this.reopen(state);
+    await this.options.store.log(state.id, { type: 'skip', node: id, by: 'person' });
+    await this.save(state);
+    return state;
+  }
+
+  /** The run is taken up again: what said it had ended no longer applies. */
+  private reopen(state: RunState): void {
+    state.status = 'running';
+    delete state.error;
+    delete state.waiting;
+    delete state.interrupted;
   }
 
   /** Runs until the workflow is done, a person must answer, a node fails, or it is cancelled. */
