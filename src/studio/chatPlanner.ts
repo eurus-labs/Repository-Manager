@@ -265,8 +265,16 @@ export async function draftPlan(model: StudioModel, steps: Map<string, StepDefin
   let usable: PlanDraft | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal.cancelled) { throw new StepError('Cancelled'); }
-    const answer = await model.complete(ask, signal, request.model);
-    if (answer.text.length > MAX_REPLY_CHARS) { throw new StepError('The model\'s reply is longer than a plan can be.'); }
+    let answer: Awaited<ReturnType<StudioModel['complete']>>;
+    try {
+      answer = await model.complete(ask, signal, request.model);
+      if (answer.text.length > MAX_REPLY_CHARS) { throw new StepError('The model\'s reply is longer than a plan can be.'); }
+    } catch (error) {
+      // The repair is optional when the first draft can run: a failed repair call (a rate limit, a reply too long) shows
+      // that draft instead of the error. Stop still stops.
+      if (usable && !signal.cancelled) { return usable; }
+      throw error;
+    }
     const parsed = parseModelJson(answer.text);
     let problems: Problem[];
     if (!record(parsed) || typeof parsed.reply !== 'string') {

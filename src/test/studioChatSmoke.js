@@ -106,6 +106,7 @@ function scripted(replies) {
   return { calls, complete: async (prompt, _signal, model) => {
     calls.push({ prompt, model });
     const reply = replies.shift();
+    if (reply instanceof Error) { throw reply; }
     return { text: typeof reply === 'string' ? reply : JSON.stringify(reply), model: model ? `Scripted ${model}` : 'Scripted' };
   } };
 }
@@ -708,6 +709,18 @@ async function main() {
       const worse = await draftPlan(scripted([{ reply: 'A', workflow: docsPlan() }, { reply: 'C', workflow: { ...codePlan(), nodes: codePlan().nodes.map(node => ({ ...node, type: 'no.such.step' })) } }]),
         steps, { ...folder, message: 'create a weather dashboard' }, never);
       assert.equal(worse.reply, 'A', 'a repair with errors replaced a draft that could run');
+      // The repair call itself fails (a rate limit): the first draft, which could run, is shown, not the error.
+      const failed = await draftPlan(scripted([{ reply: 'A', workflow: docsPlan() }, new Error('Rate limited')]), steps, { ...folder, message: 'create a weather dashboard' }, never);
+      assert.equal(failed.reply, 'A', 'a failed repair call lost the draft that could run');
+      // Stop during the repair still stops.
+      const stop = { cancelled: false };
+      const stopping = { calls: 0, complete: async () => {
+        stopping.calls += 1;
+        if (stopping.calls === 1) { return { text: JSON.stringify({ reply: 'A', workflow: docsPlan() }), model: 'm' }; }
+        stop.cancelled = true;
+        throw new Error('Cancelled');
+      } };
+      await assert.rejects(draftPlan(stopping, steps, { ...folder, message: 'create a weather dashboard' }, stop), /Cancelled/);
       assert.ok(worse.problems.every(problem => problem.severity === 'warning'));
     }
 
