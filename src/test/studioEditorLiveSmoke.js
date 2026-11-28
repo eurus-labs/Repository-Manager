@@ -158,6 +158,15 @@ async function main() {
     await until(() => last().run.status === 'failed', 'the failed run');
     assert.deepEqual([last().run.steps.a.outcome, last().run.steps.a.error], ['failed', 'disk full']);
 
+    // ---- a newer run that starts and ends between two looks still replaces an ended run on the diagram.
+    await store.save(runState('r5', { startedAt: at(23) }));
+    await store.saveWorkflow('r5', flow);
+    await store.log('r5', { at: at(23), type: 'start' });
+    await store.log('r5', { at: at(24), type: 'finish', status: 'done' });
+    await store.save(runState('r5', { startedAt: at(23), status: 'done', nodes: { a: { status: 'done' }, b: { status: 'done' }, c: { status: 'done' } } }));
+    await until(() => last().run.id === 'r5', 'a newer run that ended before the next look');
+    assert.equal(last().run.status, 'done');
+
     // ---- the file unreadable for a moment (mid-edit in the JSON editor) does not make the diagram forget its run.
     await store.save(runState('r6', { startedAt: at(25) }));
     await store.saveWorkflow('r6', flow);
@@ -178,6 +187,27 @@ async function main() {
     await sleep(200);
     await store.save(runState('r6', { startedAt: at(25), status: 'waiting', nodes: { a: { status: 'pending' }, b: { status: 'pending' }, c: { status: 'pending' } }, waiting: { node: 'a', kind: 'effect', title: 'Write', effect: 'write', preview: '' } }));
     await until(() => last().run.status === 'waiting', 'the waiting state saved after the entry');
+
+    // ---- the file's id changes (the ID field): the diagram drops the run of the old id and follows the new id's
+    // runs, including one it had set aside as another workflow's.
+    const renamed = { ...flow, id: 'renamed' };
+    await store.save(runState('r8', { startedAt: at(31), workflow: { id: 'renamed', version: '1.0.0', title: 'Renamed flow', hash: workflowHash(JSON.stringify(renamed, null, 2)) } }));
+    await store.saveWorkflow('r8', renamed);
+    await store.log('r8', { at: at(31), type: 'start' });
+    await sleep(600);
+    assert.equal(last().run.id, 'r6', 'a run of another id replaced the shown run');
+    document.text = JSON.stringify(renamed, null, 2);
+    changeListeners.forEach(listener => listener({ document }));
+    await until(() => last().run && last().run.id === 'r8', 'the run of the new id');
+    await receive({ type: 'stopRun', run: 'r6' });
+    assert.ok(!stopped.includes('r6'), 'the run of the old id could still be stopped');
+    // An id with no run: the diagram shows none.
+    document.text = JSON.stringify({ ...flow, id: 'no-runs' }, null, 2);
+    changeListeners.forEach(listener => listener({ document }));
+    await until(() => last().run === null, 'no run for an id that has none');
+    document.text = text;
+    changeListeners.forEach(listener => listener({ document }));
+    await until(() => last().run && last().run.id === 'r6', 'the run of the id again');
 
     // ---- closing the panel ends the subscription: a later entry posts nothing and throws nothing.
     dispose();

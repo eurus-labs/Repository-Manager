@@ -104,6 +104,8 @@ export function runStateMessage(state: RunState, log: RunLogEntry[], saved: Work
 /** Follows the runs of the open file's workflow id and posts their state to the page. */
 class LiveRun {
   private tracked?: { id: string; startedAt: string; live: boolean };
+  /** The workflow id whose runs are followed: the file's id, as last read. */
+  private watched?: string;
   private posted = '';
   private timer?: ReturnType<typeof setTimeout>;
   private lastPost = 0;
@@ -122,7 +124,7 @@ class LiveRun {
   get runId(): string | undefined { return this.tracked?.id; }
 
   /** The file changed (its hash and steps are part of what the page shows): say what the run is now, if there is one. */
-  again(): void { this.enqueue(() => this.render()); }
+  again(): void { this.enqueue(async () => { await this.reconcile(); await this.render(); }); }
 
   /** The page was opened anew: send the latest state again, even if it did not change. */
   resend(): void { this.posted = ''; this.again(); }
@@ -145,10 +147,10 @@ class LiveRun {
     const store = await this.runs.runs();
     if (this.disposed) { return; }
     // A run that goes on already: the newest one of this workflow that is running or waiting.
-    const id = this.fileId();
-    const found = id ? (await store.list()).find(state => state.workflow.id === id && (state.status === 'running' || state.status === 'waiting')) : undefined;
+    this.watched = this.fileId();
+    await this.follow(store);
     if (this.disposed) { return; }
-    if (found) { this.tracked = { id: found.id, startedAt: found.startedAt, live: true }; await this.render(); }
+    if (this.tracked) { await this.render(); }
     if (this.disposed) { return; }
     this.subscription = store.onLog(runId => {
       if (this.disposed || this.other.has(runId)) { return; }
@@ -156,6 +158,30 @@ class LiveRun {
       this.fresh = true;
       this.arm(false);
     });
+  }
+
+  /** Tracks the newest run of the watched id that is running or waiting, if there is one. */
+  private async follow(store: Awaited<ReturnType<StudioRuns['runs']>>): Promise<void> {
+    const id = this.watched;
+    const found = id ? (await store.list()).find(state => state.workflow.id === id && (state.status === 'running' || state.status === 'waiting')) : undefined;
+    if (found) { this.tracked = { id: found.id, startedAt: found.startedAt, live: true }; }
+  }
+
+  /** The file's id changed (the ID field, or the JSON): drop the old id's run and what was set aside, and follow the new id. */
+  private async reconcile(): Promise<void> {
+    const id = this.fileId();
+    // An unreadable file (mid-edit) says nothing about the id.
+    if (!id || id === this.watched) { return; }
+    this.watched = id;
+    this.tracked = undefined;
+    this.other.clear();
+    const store = await this.runs.runs();
+    if (this.disposed) { return; }
+    await this.follow(store);
+    if (!this.tracked && !this.disposed) {
+      const cleared = JSON.stringify({ type: 'runState', run: null });
+      if (this.posted && this.posted !== cleared) { this.posted = cleared; this.post({ type: 'runState', run: null }); }
+    }
   }
 
   /** At most one post per interval; an entry is written just before its state is saved, so one more look follows it. */
@@ -186,8 +212,10 @@ class LiveRun {
       if (!id) { continue; }
       if (state.workflow.id !== id) { if (this.tracked?.id !== runId) { this.other.add(runId); } continue; }
       const live = state.status === 'running' || state.status === 'waiting';
-      // The newest run that is going on is the one shown; a finished one stays until another starts.
-      if (!this.tracked || this.tracked.id === runId || (live && (!this.tracked.live || state.startedAt >= this.tracked.startedAt))) {
+      // The newest run that is going on is the one shown; a finished one stays until a newer one starts, even one that
+      // started and ended between two looks. A run going on is not replaced by a newer one that already ended.
+      if (!this.tracked || this.tracked.id === runId || (live && (!this.tracked.live || state.startedAt >= this.tracked.startedAt))
+        || (!this.tracked.live && state.startedAt > this.tracked.startedAt)) {
         this.tracked = { id: runId, startedAt: state.startedAt, live };
       }
     }
