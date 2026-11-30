@@ -6,7 +6,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { parseModelJson } from '../services/modelJson';
-import { git, MAX_REQUIREMENT_BYTES, MAX_REQUIREMENT_FILES, requirementsIn } from '../requirements/requirementCatalog';
+import { git, MAX_REQUIREMENT_BYTES, MAX_REQUIREMENT_FILES, requirementsIn } from './requirementReader';
 import { checkValue } from './jsonSchema';
 import { isLocalPath, StepShape, Workflow, WorkflowNode } from './workflow';
 import { LoadedSkill, skillsPrompt } from './skills';

@@ -104,8 +104,7 @@ accepted criteria, the review engine).
 
 ## Interface
 
-Today the Activity Bar holds Repository Manager and Requirements; the Agent
-icon is the third. Container id `repository-manager-agent`, view
+The Agent area has container id `repository-manager-agent`, view
 `repositoryManager.agent.tasks`.
 
 - Side bar: **Tasks** grouped by what each waits for (Waiting for you,
@@ -196,8 +195,7 @@ Code: `src/agent/` (`lmRouter.ts`, `agentTools.ts`, `agentRunner.ts`,
 1. *(Done in 2.16.0)* Harness core: `LmRouter` + `CopilotRouter`, the tool surface, plan and step
    approval, the run log, free-form tasks, the Agent area UI, local task storage.
 2. The review engine as the verifier; Fix review findings as a task type.
-3. Tasks from Requirements: the developer creates an implementation task
-   from an accepted criterion.
+3. Tasks from accepted criteria in requirement documents.
 4. External models from `.musubi/llm.json`.
 
 ## Risks

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.0]
+
+### Removed
+
+- The Requirements sidebar and clarification editor have been removed. Agent Studio still reads and compares requirements; existing clarification files remain available as Markdown.
+
 ## [3.14.0] - 2026-11-28
 
 ### Changed

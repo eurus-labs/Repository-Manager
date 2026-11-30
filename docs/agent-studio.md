@@ -508,7 +508,7 @@ A waiting run goes on after a restart. The run also records the file's hash and 
 | Type | Effect | What it does |
 | --- | --- | --- |
 | `prompt` | read, uses the model | Sends `input` as data with the prompt's instructions and output schema. The reply must be one JSON object that fits the schema; one repair turn, then the node fails with the schema problems. Input over 120,000 characters fails: loop with `forEach` |
-| `docs.requirements` | read | Requirements in the `.rst` and `.md` files of a folder, as the Requirements view reads them; with `ref`, at that Git revision (`git ls-tree` and `git show`), with the commit it read. A folder below the repository root is read as that folder |
+| `docs.requirements` | read | Requirements in the `.rst` and `.md` files of a folder; with `ref`, at that Git revision (`git ls-tree` and `git show`), with the commit it read. A folder below the repository root is read as that folder |
 | `requirements.compare` | read | Refuses a list with unread documents (`skipped`), since their requirements would look added or removed. Matches two lists by ID: `added`, `removed`, `changed` (title or text differ), `unchanged`, and counts. Same text under another ID is a `possibleRename`, never merged |
 | `file.write` | write | Text, JSON, or Markdown with fenced JSON (`markdown-json`), inside the workspace |
 | `gate` | — | Waits for the person, showing `show` |

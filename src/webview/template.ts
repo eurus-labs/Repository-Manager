@@ -425,63 +425,6 @@ export function getReviewHtml(resourceUris: SidebarResourceUris): string {
 </html>`;
 }
 
-/** The Requirement editor: a clarification file as a form; its script talks to RequirementEditorProvider. */
-export function getRequirementEditorHtml(resourceUris: SidebarResourceUris & { cspSource: string }): string {
-  const nonce = getNonce();
-  // Images: the editor's own blob: URLs for files in the repository, and https images named in
-  // Visual aids, which the webview loads straight from their site.
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${resourceUris.cspSource}; img-src ${resourceUris.cspSource} blob: https:; script-src 'nonce-${nonce}';">
-  <title>Requirement Editor</title>
-  <link rel="stylesheet" href="${resourceUris.styleUri}">
-</head>
-<body>
-<header>
-  <div class="title">
-    <svg class="doc-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
-    <div class="heading"><h1 id="doc-title">Opening…</h1><p id="filename"></p></div>
-    <div class="toolbar">
-      <span id="state"></span>
-      <button class="icon" id="reload" title="Reload: read the file again" aria-label="Reload"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
-      <button class="icon" id="download" title="Download draft: save the current text to another file" aria-label="Download draft"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg></button>
-      <button class="primary" id="save" title="Save (Ctrl+S)">Save</button>
-    </div>
-  </div>
-  <div class="subhead">
-    <nav class="crumbs" id="crumbs" aria-label="Location"></nav>
-    <div class="seg-switch" role="group" aria-label="View">
-      <button type="button" id="mode-form" aria-pressed="true" title="Form (Alt+1)">Form</button>
-      <button type="button" id="mode" aria-pressed="false" title="Edit the whole Markdown source (Alt+3)">Markdown</button>
-    </div>
-  </div>
-  <div id="message" role="status" aria-live="polite"></div>
-</header>
-<main>
-  <div id="form-view">
-    <div id="form"></div>
-    <div class="empty-state" id="empty" hidden>
-      <p>This file has no clarification yet.</p>
-      <button type="button" class="primary" id="add">+ New clarification</button>
-    </div>
-  </div>
-  <div id="trace" hidden>
-    <div class="source-bar" id="source-bar"></div>
-    <div id="req-list"></div>
-  </div>
-  <div id="raw" hidden>
-    <p class="note">Markdown edits the whole file. Choose Form, or an item or requirement in the side bar, to validate it and go back.</p>
-    <textarea id="source" aria-label="Markdown source" spellcheck="false"></textarea>
-  </div>
-  <footer>Markdown is the source of truth. Only fields you change are rewritten. Save does not update referenced requirements.</footer>
-</main>
-  <script nonce="${nonce}" src="${resourceUris.scriptUri}"></script>
-</body>
-</html>`;
-}
 export function getHtmlForWebview(repositories: RepositoryInfo[], resourceUris: WebviewResourceUris, workspaceFolders: WorkspaceFolderInfo[] = []): string {
   const nonce = getNonce();
 

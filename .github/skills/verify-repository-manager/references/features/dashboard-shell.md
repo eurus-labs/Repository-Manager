@@ -18,7 +18,7 @@ the packaged VSIX.
 
 ## Expected behavior
 - With a folder, every command declared in package.json is registered; without one, every command is still registered and the Git ones explain that a folder is needed. [confirmed: test src/test/activationSmoke.js]
-- Without a folder, the Requirement Editor and the Workflow Editor are still registered. [confirmed: test src/test/activationSmoke.js]
+- Without a folder, the Workflow Editor is still registered. [confirmed: test src/test/activationSmoke.js]
 - A failure in one part (Requirements, Git) is logged and the other parts stay registered. [confirmed: test src/test/activationSmoke.js]
 - Webviews are sandboxed: no alert, confirm or prompt; questions come from the host. [confirmed: spec AGENTS.md]
 

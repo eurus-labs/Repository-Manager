@@ -17,7 +17,6 @@ A VS Code extension for Git workflows across a parent repository and its linked 
   - review skills (checklists by file type) turn on automatically; the **Clean code** skill, on unless you turn it off in the review tab's skills, adds maintainability notes that never block.
 
   Results are advisory. See [docs/security-compliance-review-engine.md](docs/security-compliance-review-engine.md) for how a review works.
-- **Requirement clarifications:** **Requirements**, its own icon in the Activity Bar, lists the workspace's clarification files (Markdown that records questions about requirements, their answers, and the acceptance criteria the PO decides) with their items, and the requirements they clarify with whether each is Ready. The chosen one opens in the **Requirement Editor**: an item as a form, a requirement with its Next action, or the Markdown itself. Requirements come from a folder or a Git repository of RST or Markdown files. See [docs/requirement-clarification-editor.md](docs/requirement-clarification-editor.md) for the file format.
 
 ## Install
 
