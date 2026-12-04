@@ -65,7 +65,9 @@ async function main() {
       return current;
     },
     openLog: async id => { calls.push(['rawLog', id]); },
-    stop: id => { calls.push(['stop', id]); return true; }
+    stop: id => { calls.push(['stop', id]); return true; },
+    retry: async (id, options) => { calls.push(['retry', id, options && options.node]); },
+    skip: async (id, options) => { calls.push(['skip', id, options && options.node]); }
   };
 
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
@@ -152,6 +154,47 @@ async function main() {
     await store.save({ ...(await store.load('going')), status: 'stopped', error: 'Cancelled' });
     await page.waitForFunction(() => !document.querySelector('.detail button[data-action="stop"]'), undefined, { timeout: 3000 });
 
+    // A failed run (plan 11): Retry and Skip for the step it ended at, with the run's own copy of the workflow.
+    const failedAt = (id, startedAt, nodes, workflow) => store.save({ id, workflow: { id: 'note', version: '1.0.0', title: 'Write a note', hash: 'h' }, startedAt, updatedAt: '',
+      status: 'failed', error: 'write: EISDIR: illegal operation on a directory, open \'notes/n.txt\'', inputs: {}, approvals: { ask: 'approved' }, nodes }).then(() => store.saveWorkflow(id, workflow));
+    await failedAt('failed-run', '2026-11-28T09:10:00.000Z', { ask: { status: 'done', output: {} }, write: { status: 'failed', error: 'EISDIR: illegal operation on a directory' } }, flow);
+    await store.log('failed-run', { type: 'node', node: 'ask' });
+    await store.log('failed-run', { type: 'done', node: 'ask' });
+    await store.log('failed-run', { type: 'node', node: 'write' });
+    await store.log('failed-run', { type: 'finish', status: 'failed', node: 'write', error: 'EISDIR: illegal operation on a directory' });
+    await page.waitForFunction(() => document.querySelectorAll('table.runs tbody tr').length === 5, undefined, { timeout: 3000 });
+    await page.click('button[data-action="select"][data-run="failed-run"]');
+    await page.locator('.detail button[data-action="retry"]').waitFor();
+    assert.equal(await page.locator('.detail button[data-action="retry"]').innerText(), 'Retry Write it');
+    assert.equal(await page.locator('.detail button[data-action="skip"]').innerText(), 'Skip Write it');
+    assert.equal(await page.locator('.detail button[data-action="skip"]').isDisabled(), false);
+    assert.equal(await page.locator('.detail button[data-action="resume"]').count(), 0);
+    await page.screenshot({ path: path.join(outputDir, '53-studio-run-failed-actions.png') });
+    await page.click('.detail button[data-action="skip"]');
+    await settle();
+    assert.deepEqual(calls.at(-1), ['skip', 'failed-run', 'write']);
+    await page.click('.detail button[data-action="retry"]');
+    await settle();
+    assert.deepEqual(calls.at(-1), ['retry', 'failed-run', 'write']);
+
+    // Skip is disabled, with its reason, when a later step reads the output.
+    const reading = { ...flow, nodes: [flow.nodes[1], { id: 'echo', type: 'file.write', title: 'Echo it', with: { path: 'notes/echo.txt', content: '${write.output.path}' } }], edges: [{ from: 'write', to: 'echo' }] };
+    await failedAt('refused-run', '2026-11-28T09:20:00.000Z', { write: { status: 'failed', error: 'EISDIR' }, echo: { status: 'pending' } }, reading);
+    await store.log('refused-run', { type: 'node', node: 'write' });
+    await store.log('refused-run', { type: 'finish', status: 'failed', node: 'write', error: 'EISDIR' });
+    await page.waitForFunction(() => document.querySelectorAll('table.runs tbody tr').length === 6, undefined, { timeout: 3000 });
+    await page.click('button[data-action="select"][data-run="refused-run"]');
+    await page.locator('.detail button[data-action="retry"]').waitFor();
+    const skip = page.locator('.detail button[data-action="skip"]');
+    assert.equal(await skip.isDisabled(), true);
+    assert.equal(await skip.getAttribute('title'), 'Skip is not possible: Echo it uses this step\'s output. Retry it, or start a new run.');
+    assert.match(await page.locator('.detail').innerText(), /Skip is not possible: Echo it uses this step's output\./);
+    await page.screenshot({ path: path.join(outputDir, '53-studio-run-skip-refused.png') });
+    const callsBefore = calls.length;
+    await skip.click({ force: true }).catch(() => undefined);
+    await settle();
+    assert.equal(calls.length, callsBefore, 'a disabled Skip was sent');
+
     // A section the person opened stays open when the page is drawn again for a run elsewhere.
     await page.click(`button[data-action="select"][data-run="${waiting.id}"]`);
     await page.locator('.detail details.result summary').first().click();
@@ -159,7 +202,7 @@ async function main() {
     await store.save({ id: 'elsewhere', workflow: { id: 'fix', version: '1', title: 'Another workflow', hash: 'h' }, startedAt: '2026-11-28T09:30:00.000Z', updatedAt: '',
       status: 'running', inputs: {}, approvals: {}, nodes: {} });
     await store.log('elsewhere', { type: 'start' });
-    await page.waitForFunction(() => document.querySelectorAll('table.runs tbody tr').length === 5, undefined, { timeout: 3000 });
+    await page.waitForFunction(() => document.querySelectorAll('table.runs tbody tr').length === 7, undefined, { timeout: 3000 });
     await settle();
     assert.equal(await page.locator('.detail details.result[open]').count() > 0, true, 'an open result was closed by the redraw');
     assert.deepEqual(errors, [], `page errors: ${errors.join('; ')}`);

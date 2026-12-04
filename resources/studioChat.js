@@ -236,7 +236,22 @@
         ? el('section', { class: 'criteria' }, el('h4', {}, 'Check it against'), el('ul', {}, run.criteria.map(text => el('li', {}, text))),
             el('p', { class: 'muted' }, 'The run does not check these itself: look at what it wrote.'))
         : null,
-      run.status === 'waiting' ? el('p', { class: 'muted' }, 'Closed without an answer: Show Workflow Runs takes it up again.') : null);
+      run.status === 'waiting' ? el('p', { class: 'muted' }, 'Closed without an answer: Show Workflow Runs takes it up again.') : null,
+      recoveryActions(run));
+  }
+
+  /** Retry or Skip on a failed or stopped run: the step it ended at, and why Skip is refused when it is. */
+  function recoveryActions(run) {
+    const recovery = run.recovery;
+    if (!recovery || state.busy) return null;
+    const name = recovery.title || recovery.node;
+    return el('div', { class: 'run-actions' },
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'primary', 'data-action': 'retryRun', title: 'Run this step again, then go on',
+          onclick: () => vscode.postMessage({ type: 'retryRun', id: run.id, node: recovery.node }) }, `Retry ${name}`),
+        el('button', { type: 'button', 'data-action': 'skipRun', disabled: Boolean(recovery.skipRefused), title: recovery.skipRefused || 'Mark this step skipped, then go on',
+          onclick: () => vscode.postMessage({ type: 'skipRun', id: run.id, node: recovery.node }) }, `Skip ${name}`)),
+      recovery.skipRefused ? el('p', { class: 'muted', 'data-skip-refused': '' }, recovery.skipRefused) : null);
   }
 
   function render() {

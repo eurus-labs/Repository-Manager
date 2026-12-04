@@ -1,11 +1,11 @@
 /**
  * The Studio's Runs view (docs/agent-studio.md, phase 3): every run with what it measures, filters,
- * and one run's timeline; Resume for a waiting run and the raw log for any. The page is rendered by
+ * and one run's timeline; Resume for a waiting run, Retry or Skip for a failed or stopped one, and the raw log for any. The page is rendered by
  * runsPage.ts from the run states and logs RunStore keeps.
  */
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
-import { RunStatus } from './engine';
+import { recoveryOptions, RunStatus } from './engine';
 import { renderRunsPage } from './runsPage';
 import { RunRecord, RunsFilter, runTimeline } from './runsReport';
 import { StudioRuns } from './studioCommands';
@@ -16,7 +16,7 @@ export const RUNS_READ = 300;
 /** While a run goes on, the view is drawn again at most this often (a trailing refresh follows). */
 export const REFRESH_INTERVAL_MS = 250;
 
-type Incoming = { type?: string; run?: string; key?: string; value?: string };
+type Incoming = { type?: string; run?: string; node?: string; key?: string; value?: string };
 
 export class RunsViewProvider implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
@@ -108,7 +108,7 @@ export class RunsViewProvider implements vscode.WebviewViewProvider {
     if (drawing !== this.drawing || this.view !== view) { return; }
     const html = renderRunsPage({
       records, filter: this.filter, nonce, cspSource: view.webview.cspSource,
-      selected: chosen ? { record: chosen, timeline: runTimeline(chosen, workflow) } : undefined
+      selected: chosen ? { record: chosen, timeline: runTimeline(chosen, workflow), actions: workflow ? recoveryOptions(chosen.state, workflow) : undefined } : undefined
     });
     const same = html.split(nonce).join('');
     if (same === this.drawn) { return; }
@@ -130,6 +130,8 @@ export class RunsViewProvider implements vscode.WebviewViewProvider {
             void vscode.window.showInformationMessage('That run is not running in this window, so it cannot be stopped from here.');
           }
           break;
+        case 'retry': if (message.run && this.runs) { await this.runs.retry(message.run, { node: message.node }); } break;
+        case 'skip': if (message.run && this.runs) { await this.runs.skip(message.run, { node: message.node }); } break;
         case 'resume': if (message.run && this.runs) { await this.runs.resume(message.run); } break;
         case 'rawLog': if (message.run && this.runs) { await this.runs.openLog(message.run); } return;
         default: return;

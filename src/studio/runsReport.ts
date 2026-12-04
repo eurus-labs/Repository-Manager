@@ -80,6 +80,10 @@ export interface TimelineNode {
   /** Times this node ran (more than one after Retry). */
   runs: number;
   outcome: NodeOutcome;
+  /** After a Retry by the person: how the step went, in order ("failed", "retried", "done"). */
+  history?: string[];
+  /** A person skipped this step (Skip), as opposed to an edge condition that was not met. */
+  skippedBy?: 'you';
   /** The verdict of the code step's last review, when it had one. */
   verdict?: string;
   error?: string;
@@ -119,7 +123,7 @@ const time = (entry: RunLogEntry): number | undefined => {
 /** The run's nodes in the order the log met them, then any it did not, with their times and outcomes. */
 export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: string; type: string; title?: string }> }): RunTimeline {
   const { state, log } = record;
-  const nodes = new Map<string, TimelineNode & { execStart?: number; waitStart?: number; execUnknown?: boolean; waitUnknown?: boolean; execSeen?: boolean; waitSeen?: boolean }>();
+  const nodes = new Map<string, TimelineNode & { earlier?: string[]; execStart?: number; waitStart?: number; execUnknown?: boolean; waitUnknown?: boolean; execSeen?: boolean; waitSeen?: boolean }>();
   const meta = new Map((workflow?.nodes ?? []).map(node => [node.id, node]));
   const get = (id: string) => {
     let node = nodes.get(id);
@@ -181,6 +185,16 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
         break;
       case 'skip':
         node.outcome = 'skipped';
+        // The person's Skip (plan 11) takes the failure it skipped over with it.
+        if (entry.by === 'person') { node.skippedBy = 'you'; node.error = undefined; }
+        break;
+      case 'retry':
+        // What the step was when the person retried it, then the retry; what follows is the step's new run.
+        endExecution(node, undefined);
+        endWait(node, undefined);
+        node.earlier = [...(node.earlier ?? []), ['failed', 'interrupted', 'rejected', 'stopped'].includes(node.outcome) ? node.outcome : 'stopped', 'retried'];
+        node.outcome = 'pending'; node.error = undefined; node.recovered = undefined;
+        active = undefined;
         break;
       case 'finish':
         endExecution(node, at);
@@ -226,6 +240,7 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
   const list: TimelineNode[] = all.map(node => ({
     node: node.node, title: node.title, type: node.type, executionMs: node.executionMs, waitingMs: node.waitingMs, runs: node.runs,
     outcome: node.outcome, verdict: node.verdict, error: node.error, recovered: node.recovered, ...resultText(state.nodes[node.node]?.output),
+    ...(node.earlier ? { history: [...node.earlier, node.outcome] } : {}), ...(node.skippedBy ? { skippedBy: node.skippedBy } : {}),
     ...(node.waitingNow ? { waitingNow: true } : {}),
     ...(node.waitUnknown && !node.waitingNow ? { waitingUnknown: true } : {})
   }));
