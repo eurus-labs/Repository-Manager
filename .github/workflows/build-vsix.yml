@@ -48,9 +48,6 @@ jobs:
       - name: UI snapshots
         run: node ./src/test/uiSnapshots.js
 
-      - name: Requirement editor UI
-        run: node ./src/test/requirementEditorUi.js
-
       - name: Workflow editor UI
         run: node ./src/test/studioEditorUi.js
 

@@ -54,7 +54,7 @@ const vscode = withStubs('vscode', {
     showErrorMessage: async message => { errors.push(message); return undefined; },
     showWarningMessage: async () => undefined,
     showInformationMessage: async () => undefined,
-    createTreeView(id) { if (failIn === 'requirements' && id.startsWith('repositoryManager.requirements')) { throw new Error('tree view broke'); } return stub('treeView'); },
+    createTreeView() { return stub('treeView'); },
     registerWebviewViewProvider(id) { webviewViews.push(id); return { dispose() {} }; },
     registerCustomEditorProvider(viewType) { customEditors.push(viewType); return { dispose() {} }; }
   })
@@ -94,22 +94,16 @@ const missing = () => declared.filter(id => !commands.has(id));
   await commands.get('repositoryManager.openPanel')();
   assert.deepEqual(errors, [extension.NO_FOLDER_MESSAGE], 'Open Panel without a folder shows an error');
   assert.ok(output.includes('No workspace folder open'));
-  // Its editors open files with or without a folder: a clarification file, a workflow file.
-  assert.deepEqual(customEditors.sort(), ['repositoryManager.requirementEditor', 'repositoryManager.workflowEditor']);
+  // The workflow editor opens files with or without a folder.
+  assert.deepEqual(customEditors.sort(), ['repositoryManager.workflowEditor']);
   // The Studio Chat is there too: it drafts plans without a folder and says why it cannot run them.
   assert.ok(webviewViews.includes('repositoryManager.studio.chat'), webviewViews.join(', '));
   await commands.get('repositoryManager.studio.newChat')();
   assert.deepEqual(errors, [extension.NO_FOLDER_MESSAGE], 'New Studio Chat is the chat\'s own command, not the no-folder stub');
 
-  await activate({ folder: true, failIn: 'requirements' });
-  assert.ok(commands.has('repositoryManager.openPanel'), 'a Requirements failure keeps the Git commands');
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /Requirements failed to start/);
-  assert.ok(output.some(line => line.startsWith('Requirements failed to start: Error: tree view broke')), output.join('\n'));
-
   await activate({ folder: true, failIn: 'git' });
   assert.ok(commands.has('repositoryManager.openPanel'), 'commands registered before the failure stay');
-  assert.ok(commands.has('repositoryManager.requirements.newFile'), 'a Git failure keeps the Requirements commands');
+  assert.ok(commands.has('repositoryManager.studio.newChat'), 'a Git failure keeps the Studio commands');
   assert.match(errors[0], /Git commands failed to start/);
   const lost = output.find(line => line.startsWith('Commands not registered:')) || '';
   assert.match(lost, /repositoryManager\.createBranch/, 'the commands lost to the failure are logged');

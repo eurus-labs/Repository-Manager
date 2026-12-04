@@ -10,7 +10,6 @@ paths it owns, so `verify affected` can map a change to the areas it touches.
 - [linked-repositories](linked-repositories.md) — owns: `src/services/submoduleService.ts`, `src/services/gitCommandService.ts`, `src/services/index.ts`, `src/gitOperations.ts`, `src/commands/submoduleCommands.ts`, `src/commands/index.ts`, `src/repositoryTreeProvider.ts` — linked repositories (submodules): the repository list, Align, fetch, pull and push.
 - [dashboard-shell](dashboard-shell.md) — owns: `src/extension.ts`, `src/repositoryManagerPanel.ts`, `src/repositoryManagerLauncher.ts`, `src/webview/**`, `src/types.ts`, `src/openTimings.ts`, `resources/webview.css`, `resources/tab-icons/**`, `resources/*icon*`, `package.json`, `.vscodeignore` — activation, commands, the dashboard tab and the Side Bar mirror, packaging.
 - [review](review.md) — owns: `src/review*.ts`, `src/services/review*.ts`, `src/services/securityReview*.ts`, `src/services/aiDirectedText.ts`, `src/services/modelJson.ts`, `src/commands/reviewCommands.ts`, `src/copilotSettings.ts`, `src/modelPreferences.ts`, `resources/review.js`, `resources/review-skills/**` — the security and compliance review: snapshot, skills, findings, triage, Fix with Copilot, history.
-- [requirements](requirements.md) — owns: `src/requirements/**`, `resources/requirements.js`, `resources/requirements.css`, `resources/requirements/**`, `resources/requirements-icon.svg` — the Requirements view and the Requirement Editor for clarification (DoU) files.
 - [agent](agent.md) — owns: `src/agent/**`, `resources/agent-icon.svg` — the agent harness under code steps: router, tools, script approvals; earlier tasks moved to Studio chats.
 - [studio](studio.md) — owns: `src/studio/**`, `resources/studioEditor.js`, `resources/studioEditor.css`, `resources/studioChat.js`, `resources/studioChat.css`, `resources/studio/**` — Agent Studio: workflow files, the engine and its gates, Run Workflow…, the Workflow Editor, the Studio Chat.
 - [usage](usage.md) — owns: `src/services/usageLog.ts` — the usage log and Show Usage Report.
@@ -32,7 +31,7 @@ area: `affected` lists them as `unmapped:`. A change to them needs the checks, n
 1. `$V check` (every check).
 2. dashboard-shell, linked-repositories, history-and-branches, changes-and-commit (the UI test
    `src/test/uiSnapshots.js` drives them in this order).
-3. review, requirements, agent, studio, usage.
+3. review, agent, studio, usage.
 
 ## Entry contract
 

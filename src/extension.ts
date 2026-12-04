@@ -14,7 +14,6 @@ import { registerDiscardCommands } from './commands/discardCommands';
 import { RepositoryManagerLauncher } from './repositoryManagerLauncher';
 import { RepositoryManagerPanel } from './repositoryManagerPanel';
 import { CHANGE_DOCUMENT_SCHEME, ChangeDocumentProvider } from './changeDocuments';
-import { registerRequirements } from './requirements/requirementsView';
 import { registerAgentTasksMove } from './agent/agentTasksMove';
 import { registerStudio, StudioRuns } from './studio/studioCommands';
 import { StudioChatProvider } from './studio/studioChat';
@@ -61,8 +60,6 @@ export function activate(context: vscode.ExtensionContext) {
     // shows the launcher) with no folder too: register them to say why they cannot run.
     step('Git commands', () => registerWithoutFolder(context));
   }
-  // A clarification file opens in the Requirement editor with or without a folder.
-  step('Requirements', () => registerRequirements(context));
   // A workflow file opens in the Workflow Editor with or without a folder; running it needs one.
   step('Workflow editor', () => context.subscriptions.push(WorkflowEditorProvider.register(context, studioRuns)));
   // The chat view is declared in package.json, so it is there with no folder too; it says so.
@@ -178,8 +175,8 @@ function registerUsage(context: vscode.ExtensionContext): void {
 /** With no folder open, every Git and Agent command shows an error instead of being "not found". */
 function registerWithoutFolder(context: vscode.ExtensionContext): void {
   const declared: string[] = (context.extension?.packageJSON?.contributes?.commands ?? []).map((c: { command: string }) => c.command);
-  // Requirements and the Studio Chat register their own commands, with or without a folder.
-  const ownRegistration = (id: string) => id.startsWith('repositoryManager.requirements.') || ['repositoryManager.studio.newChat', 'repositoryManager.studio.chatHistory', 'repositoryManager.studio.manageSkillSources'].includes(id);
+  // Studio Chat registers its own commands, with or without a folder.
+  const ownRegistration = (id: string) => ['repositoryManager.studio.newChat', 'repositoryManager.studio.chatHistory', 'repositoryManager.studio.manageSkillSources'].includes(id);
   for (const id of declared.filter(id => !ownRegistration(id))) {
     context.subscriptions.push(vscode.commands.registerCommand(id, () => vscode.window.showErrorMessage(NO_FOLDER_MESSAGE)));
   }
