@@ -35,6 +35,11 @@ async function workflowFiles(folder: string, where: string): Promise<Found[]> {
 export interface RunOptions {
   /** Each entry of this run's log, in the order it was appended (never another run's). */
   onLog?(entry: RunLogEntry): void;
+  /**
+   * The text a step's model call is writing, as it arrives (plan 12): transient, never in the log. An
+   * empty `text` means a new call or attempt starts. Only for steps this call runs (never another run's).
+   */
+  onStream?(node: string, text: string): void;
   /** Cancels the run where a step checks it, like the notification's Cancel. */
   signal?: CancelSignal;
 }
@@ -218,6 +223,10 @@ export function registerStudio(context: vscode.ExtensionContext, workspaceRoot: 
       if (line && (typeof entry.node !== 'string' || entry.node === step)) { activity = line.text; announce(); }
       try { options?.onLog?.(entry); } catch (error) { console.error('[RepositoryManager] Studio run listener:', error); }
     });
+    const streaming = store.onStream((runId, node, text) => {
+      if (runId !== state.id) { return; }
+      try { options?.onStream?.(node, text); } catch (error) { console.error('[RepositoryManager] Studio run listener:', error); }
+    });
     try {
       onUpdate?.(current);
       // A run reopened from Show Workflow Runs may already be waiting: ask first, then go on.
@@ -292,6 +301,7 @@ export function registerStudio(context: vscode.ExtensionContext, workspaceRoot: 
       return current;
     } finally {
       subscription.dispose();
+      streaming.dispose();
       if (driving.get(state.id) === control) { driving.delete(state.id); }
     }
   };

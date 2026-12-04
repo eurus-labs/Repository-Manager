@@ -34,7 +34,11 @@ export interface ChatRun {
 }
 
 /** pending, running, waiting, done, skipped, failed or stopped. */
-export interface ChatRunStep { id: string; title?: string; outcome: string; executionMs?: number; error?: string }
+export interface ChatRunStep {
+  id: string; title?: string; outcome: string; executionMs?: number; error?: string;
+  /** Tokens of the step's model calls (plan 12), counted by the model's tokenizer; counts only, never the text. */
+  inputTokens?: number; outputTokens?: number;
+}
 
 export interface ChatRunActivity { at: string; node: string; text: string; ok?: boolean }
 

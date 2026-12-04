@@ -32,6 +32,10 @@ const lmModel = (family, name) => ({
     if (reply === undefined) { throw new Error('the script has no reply left'); }
     // A function is a reply that comes later: the test decides when.
     if (typeof reply === 'function') { reply = await reply(); }
+    // `{ fragments, pauseMs }` is a reply that streams: each fragment after a pause.
+    if (reply && Array.isArray(reply.fragments)) {
+      return { text: (async function* () { for (const part of reply.fragments) { await new Promise(resolve => setTimeout(resolve, reply.pauseMs ?? 0)); yield part; } })() };
+    }
     return { text: (async function* () { yield typeof reply === 'string' ? reply : JSON.stringify(reply); })() };
   }
 });
@@ -544,6 +548,79 @@ async function main() {
     assert.equal(burstSaved.activity.length, 50, 'the saved chat keeps the last 50 lines');
     assert.equal(burstSaved.activity[49].text, 'search q229');
 
+    // Plan 12: the model's text streams to the card, throttled, as a count and a tail; it is gone when the
+    // step ends, never saved, and each done step carries its tokens.
+    {
+      const marker = 'STREAMED-TEXT-';
+      const fragment = index => `${marker}${String(index).padStart(3, '0')}`.padEnd(100, 'x');
+      const everything = Array.from({ length: 40 }, (_, index) => fragment(index)).join('');
+      const stamps = [];
+      const view = provider.view.webview;
+      const rawPost = view.postMessage;
+      view.postMessage = async message => { stamps.push(Date.now()); return rawPost(message); };
+      const cardStream = message => runCard(message)?.steps?.find(step => step.id === 'summarize')?.stream;
+      const checkpoints = {};
+      scenario = async (workflow, onUpdate, { onLog, onStream }) => {
+        const state = { id: 'run-stream', status: 'running', nodes: {}, criteria: workflow.criteria };
+        onUpdate({ ...state });
+        onLog({ at: at(5), type: 'node', node: 'summarize' });
+        await settle(300);
+        posted.length = 0; stamps.length = 0;
+        onStream('summarize', '');
+        for (let index = 0; index < 40; index++) { onStream('summarize', fragment(index)); await settle(10); }
+        await settle(300);
+        checkpoints.streaming = { posts: posted.slice(), stamps: stamps.slice() };
+        // A new call clears what the last one showed.
+        onStream('summarize', '');
+        await settle(300);
+        checkpoints.cleared = last();
+        onStream('summarize', 'second call');
+        onLog({ at: at(4), type: 'model', node: 'summarize', model: 'gpt-4o', inputTokens: 3000, outputTokens: 300 });
+        onLog({ at: at(3), type: 'model', node: 'summarize', model: 'gpt-4o', inputTokens: 100, outputTokens: 100 });
+        await settle(300);
+        checkpoints.running = last();
+        onLog({ at: at(2), type: 'done', node: 'summarize' });
+        await settle(300);
+        checkpoints.ended = last();
+        // A fragment that arrives after the step ended shows nothing of it.
+        onStream('summarize', 'late fragment');
+        await settle(300);
+        checkpoints.late = last();
+        const done = { ...state, status: 'done', nodes: { summarize: { status: 'done' } } };
+        onUpdate(done);
+        return done;
+      };
+      posted.length = 0;
+      await provider.receive({ type: 'run' }); await settle(300);
+      view.postMessage = rawPost;
+      assert.deepEqual(posted.map(message => message.notice).filter(Boolean), []);
+      // 40 fragments over about half a second: a few posts, at least 250 ms apart (a trailing post included).
+      const withStream = checkpoints.streaming.posts.filter(message => cardStream(message));
+      assert.ok(withStream.length >= 1 && withStream.length <= 4, `40 fragments posted ${withStream.length} times`);
+      const gaps = checkpoints.streaming.stamps.slice(1).map((stamp, index) => stamp - checkpoints.streaming.stamps[index]);
+      assert.ok(gaps.every(gap => gap >= 240), `posts came ${gaps.join(', ')} ms apart`);
+      const final = cardStream(withStream[withStream.length - 1]);
+      assert.equal(final.chars, 4000, 'the trailing post did not carry the full count');
+      assert.equal(final.tail, everything.slice(-2000), 'the tail is the last 2000 characters, as text');
+      assert.deepEqual(Object.keys(final).sort(), ['chars', 'tail']);
+      assert.equal(runCard(checkpoints.streaming.posts[0]).steps[0].outcome, 'running');
+      // A new call (an empty fragment) cleared the count and the tail.
+      assert.equal(cardStream(checkpoints.cleared), undefined, 'a new call kept the last one\'s text');
+      // The second call's text and the step's tokens, summed over its calls.
+      assert.deepEqual(cardStream(checkpoints.running), { chars: 11, tail: 'second call' });
+      // When the step ended the tail is gone; a late fragment shows nothing; the tokens stay.
+      assert.equal(cardStream(checkpoints.ended), undefined, 'the tail outlived its step');
+      assert.equal(cardStream(checkpoints.late), undefined, 'a late fragment showed on a finished step');
+      const finished = runCard(checkpoints.ended).steps.find(step => step.id === 'summarize');
+      assert.deepEqual([finished.outcome, finished.inputTokens, finished.outputTokens], ['done', 3100, 400]);
+      // Nothing of the streamed text is in the saved chat, the posts after the step, or the card's lines.
+      const savedText = JSON.stringify(await chats().load(provider.conversation.id));
+      assert.ok(!savedText.includes(marker) && !savedText.includes('second call') && !savedText.includes('late fragment'), 'stream text was saved with the chat');
+      assert.ok(!JSON.stringify(posted.filter(message => message === last())).includes(marker));
+      const savedStep = (await chats().load(provider.conversation.id)).messages.filter(message => message.role === 'run').pop().run.steps[0];
+      assert.deepEqual([savedStep.inputTokens, savedStep.outputTokens, savedStep.stream], [3100, 400, undefined]);
+    }
+
     // An entry that arrives after the run returned changes nothing.
     let leaked;
     scenario = async (workflow, onUpdate, { onLog }) => {
@@ -644,8 +721,50 @@ async function main() {
     // The card's lines are the log's lines, in the order written.
     const logged = (await store.readLog(final.id)).map(entry => activityLine(entry)).filter(Boolean).map(line => line.text);
     assert.deepEqual(final.activity.map(line => line.text), logged, 'the card is not the log in the order written');
-    assert.match(logged[0], /^Model .* answered$/);
+    assert.match(logged[0], /^Model .* answered \(\d+ in, \d+ out\)$/, "a prompt step logs its tokens (plan 12)");
     assert.equal(fs.readFileSync(path.join(workspace, 'notes', 'summary.md'), 'utf8'), 'A short summary.');
+  }
+
+  // ---- Plan 12 over the real StudioRuns: a prompt step's reply streams through studioModel, the engine and
+  // ---- drive to the card; the step's tokens come from the model's own counts; none of the text is kept.
+  {
+    const memento = () => { const values = new Map(); return { get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }; };
+    const context = {
+      subscriptions: [], extensionUri: fileUri(path.resolve(__dirname, '../..')),
+      storageUri: fileUri(path.join(base, 'storage-stream')), globalStorageUri: fileUri(path.join(base, 'global-stream')),
+      globalState: memento(), workspaceState: memento(), extension: { packageJSON: { version: '3.5.0' } }
+    };
+    const studio = registerStudio(context, workspace);
+    const store = await studio.runs();
+    const provider = new StudioChatProvider(context, studio, workspace);
+    const posted = [];
+    provider.resolveWebviewView({ webview: { options: {}, html: '', cspSource: 'csp', asWebviewUri: uri => uri,
+      postMessage: async message => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: () => undefined } });
+    const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+    const card = message => message.messages.filter(item => item.role === 'run').pop()?.run;
+    await provider.receive({ type: 'ready' });
+    lmReplies.push({ reply: 'A plan.', workflow: plan() });
+    await provider.receive({ type: 'send', text: 'Summarize my notes into a file, streaming' });
+    lmReplies.push({ fragments: ['{"summary": "', 'REAL-STREAM <script>alert(1)</script> ', 'text"}'], pauseMs: 300 });
+    answers.input.push('some text to summarize');
+    answers.info.push('Run');
+    answers.warning.push('Approve');
+    posted.length = 0;
+    await provider.receive({ type: 'run' });
+    await settle(300);
+    assert.deepEqual(posted.map(message => message.notice).filter(Boolean), []);
+    const streams = posted.map(message => card(message)?.steps?.find(step => step.id === 'summarize')?.stream).filter(Boolean);
+    assert.ok(streams.length >= 2, `the card showed the stream ${streams.length} times`);
+    assert.ok(streams.some(stream => stream.tail.includes('<script>alert(1)</script>')), 'the markup came through as plain text');
+    const final = card(posted[posted.length - 1]);
+    assert.equal(final.status, 'done');
+    const done = final.steps.find(step => step.id === 'summarize');
+    assert.equal(done.stream, undefined, 'the stream outlived its step');
+    assert.ok(done.inputTokens > 0 && done.outputTokens > 0, 'the prompt step has no tokens');
+    const logged = (await store.readLog(final.id)).filter(entry => entry.type === 'model');
+    assert.deepEqual([done.inputTokens, done.outputTokens], [logged.reduce((sum, entry) => sum + entry.inputTokens, 0), logged.reduce((sum, entry) => sum + entry.outputTokens, 0)]);
+    assert.ok(!fs.readFileSync(path.join(store.folder, final.id, 'log.jsonl'), 'utf8').includes('REAL-STREAM'), 'stream text reached the log');
+    assert.ok(!JSON.stringify(await new ChatStore(path.join(base, 'storage-stream', 'studio', 'chats')).load(provider.conversation.id)).includes('REAL-STREAM'), 'stream text was saved with the chat');
   }
 
   // ---- Plan 11: Retry and Skip on the card of a failed run. The same card goes live again, the chat locks

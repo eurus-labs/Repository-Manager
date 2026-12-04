@@ -154,7 +154,8 @@ async function converse(context: StepContext, system: string, input: string, wor
     if (token.isCancellationRequested) { throw new StepError('Cancelled'); }
     const out = calls >= CODE_TOOL_CALLS;
     if (out) { messages.push({ role: 'user', content: 'The tool budget is used up. Reply with your final JSON now.' }); }
-    const response = await router.call(system, messages, out ? [] : workspace.tools(), token);
+    context.stream?.('');
+    const response = await router.call(system, messages, out ? [] : workspace.tools(), token, context.stream);
     context.log({ type: 'model', node: context.node.id, model: response.modelId, ...response.usage });
     const use = response.content.find((block): block is Extract<ContentBlock, { type: 'tool_use' }> => block.type === 'tool_use');
     if (response.stopReason === 'end_turn' || !use) {
