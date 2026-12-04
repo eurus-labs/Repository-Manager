@@ -482,7 +482,8 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
     const queueSave = () => { void this.saveConversation().catch(() => undefined); };
     const persist = () => {
       if (!live.run) { return; }
-      live.run.steps = live.steps?.map(step => ({ ...step }));
+      // A run taken up again keeps the steps it had until it has new ones.
+      if (live.steps) { live.run.steps = live.steps.map(step => ({ ...step })); }
       live.run.activity = live.activity.slice(-SAVED_ACTIVITY);
       queueSave();
     };
@@ -523,7 +524,7 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       this.live = undefined;
       this.busy = undefined;
       this.cancelled = false;
-      if (live.run) { live.run.steps = live.steps?.map(step => ({ ...step })); live.run.activity = live.activity.slice(-SAVED_ACTIVITY); }
+      if (live.run) { if (live.steps) { live.run.steps = live.steps.map(step => ({ ...step })); } live.run.activity = live.activity.slice(-SAVED_ACTIVITY); }
       await this.saveConversation();
       this.post();
     }

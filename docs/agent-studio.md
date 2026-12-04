@@ -719,7 +719,8 @@ scripted in the tests; a chat with Copilot in VS Code has not been run yet.
   content only when already at the bottom), keeps the focus on Stop and on
   an opened "Activity", and has one status line (`role="status"`) that
   changes only when a step starts or ends. A chat saved before this renders
-  as before.
+  as before. A failed or stopped run's card also offers **Retry <step>**
+  and **Skip <step>** (3.15.0, plan 11; see "Phase 3 as built: the Runs view").
 - **Tests.** `src/test/studioChatSmoke.js` (planner, rules, engine models and
   criteria, the host with a scripted `vscode.lm`, run progress and Stop with
   a scripted `runs.run`), `src/test/studioChatUi.js` (the page in Chromium;

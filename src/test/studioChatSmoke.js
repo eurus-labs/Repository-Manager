@@ -729,11 +729,15 @@ async function main() {
     await failOnce();
     assert.match(card().recovery.skipRefused, /^Skip is not possible: Echo uses this step's output\. Retry it, or start a new run\.$/);
     const refusedId = card().id;
+    const stepsBefore = JSON.stringify(card().steps);
+    assert.ok(card().steps.length >= 2, 'the card has its steps');
     posted.length = 0;
     await provider.receive({ type: 'skipRun', id: refusedId, node: 'write' });
     await settle(100);
     assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /Skip is not possible: Echo/);
     assert.deepEqual([card().status, last().busy], ['failed', null]);
+    assert.equal(JSON.stringify(card().steps), stepsBefore, 'a refused Skip changed the card\'s steps');
+    assert.equal((await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.run).pop().run.steps.length, 2, 'a refused Skip changed the saved steps');
     // A card for another step than the run ended at is refused too.
     posted.length = 0;
     await provider.receive({ type: 'retryRun', id: refusedId, node: 'echo' });
