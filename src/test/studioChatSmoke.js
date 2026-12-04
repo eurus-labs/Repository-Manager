@@ -743,6 +743,30 @@ async function main() {
     await provider.receive({ type: 'retryRun', id: refusedId, node: 'echo' });
     await settle(60);
     assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /ended at "write"/);
+    // A card saved as running while VS Code closed: the store says the run failed (interrupted). The card takes the
+    // stored status, is saved so, and offers Retry and Skip.
+    const stale = provider.conversation.messages.filter(item => item.run && item.run.id === refusedId).pop().run;
+    stale.status = 'running';
+    provider.recoveries.delete(refusedId);
+    posted.length = 0;
+    await provider.receive({ type: 'ready' });
+    await settle(100);
+    assert.equal(card().status, 'failed', 'a card left running by a closed window kept its status');
+    assert.equal(card().recovery.node, 'write', 'a card left running by a closed window got no Retry');
+    assert.equal((await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.run).pop().run.status, 'failed', 'the reconciled status was not saved');
+    // A card that says running for a run the store also says is running (another window) is read once, not on every post.
+    const loads = [];
+    const realLoad = store.load.bind(store);
+    store.load = async id => { loads.push(id); return { ...(await realLoad(id)), status: 'running' }; };
+    const again = provider.conversation.messages.filter(item => item.run && item.run.id === refusedId).pop().run;
+    again.status = 'running';
+    provider.recoveries.delete(refusedId);
+    provider.staleChecked.delete(refusedId);
+    await provider.receive({ type: 'ready' });
+    await settle(200);
+    store.load = realLoad;
+    assert.ok(loads.filter(id => id === refusedId).length <= 2, `a running card was read ${loads.length} times`);
+    again.status = 'failed';
     // A run that is not in this chat does nothing but say so.
     posted.length = 0;
     await provider.receive({ type: 'retryRun', id: 'no-such-run' });

@@ -78,6 +78,8 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
   /** What a failed or stopped run's card offers (plan 11), read from the run's saved state and workflow; dropped when the run goes on. */
   private readonly recoveries = new Map<string, RecoveryOptions>();
   private readonly recoveryAsked = new Set<string>();
+  /** Cards saved as running or waiting that were read from the store once and found as they say: not read again. */
+  private readonly staleChecked = new Set<string>();
   private lastPost = 0;
   private postTimer?: ReturnType<typeof setTimeout>;
   private readonly store: ChatStore;
@@ -746,12 +748,23 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
     if (!this.runs?.runs) { return; }
     for (const message of conversation.messages) {
       const run = message.run;
-      if (!run || (run.status !== 'failed' && run.status !== 'stopped') || this.recoveries.has(run.id) || this.recoveryAsked.has(run.id) || this.live?.run === run) { continue; }
+      // A card saved as running or waiting with no run going on here (VS Code closed mid-run) is read from the store too:
+      // the run may have been marked failed (interrupted) since.
+      const stale = (run?.status === 'running' || run?.status === 'waiting') && this.live?.run !== run && !this.staleChecked.has(run.id);
+      if (!run || (run.status !== 'failed' && run.status !== 'stopped' && !stale) || this.recoveries.has(run.id) || this.recoveryAsked.has(run.id) || this.live?.run === run) { continue; }
       this.recoveryAsked.add(run.id);
       void (async () => {
         try {
           const store = await this.runs!.runs();
           const [state, workflow] = await Promise.all([store.load(run.id), store.loadWorkflow(run.id)]);
+          if (stale) {
+            this.staleChecked.add(run.id);
+            if (state.status === run.status || this.live?.run === run) { return; }
+            run.status = state.status;
+            if (state.error) { run.error = state.error; }
+            await this.saveConversation().catch(() => undefined);
+            if (state.status !== 'failed' && state.status !== 'stopped') { return; }
+          }
           this.recoveries.set(run.id, recoveryOptions(state, workflow));
         } catch {
           // An older run, or one whose record is gone: no buttons.
