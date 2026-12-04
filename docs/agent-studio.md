@@ -1097,6 +1097,56 @@ people by chat or email, before any usage data; see Risks.)*
   `53-studio-run-failed-actions.png`, `53-studio-run-skip-refused.png`,
   `54-studio-chat-run-failed-actions.png`, `54-studio-chat-run-skip-refused.png`).
 
+## Phase 3 as built: the model's text and tokens as a run goes (plan 12)
+
+A model call can take a minute. Until now the chat's run card showed nothing
+of it until it ended, and a prompt step reported no tokens.
+
+- **The text is transient.** `RunStore.stream(runId, node, text)` hands each
+  fragment, as it arrives and in order, to the listeners of
+  `RunStore.onStream`. It is never written to `log.jsonl` or `state.json` and
+  never saved with a chat, so the Runs view, the diagram and the timeline
+  (all read from the log) are unchanged by it. An empty fragment means a new
+  call or attempt starts: the prompt step sends one before each attempt, the
+  code step before each router call, and `CopilotRouter` at the start of each
+  repair attempt.
+- **Hooks.** `StudioModel.complete(prompt, signal, model, onText?)` and
+  `LmRouter.call(system, messages, tools, token, onText?)` take an optional
+  listener (a listener that throws never breaks the call); `StepContext.stream`
+  is wired to `RunStore.stream` by the engine and passed on by the prompt step
+  and the code step. The agent's runner passes none and is unchanged.
+  `StudioRuns` forwards the run's fragments as `RunOptions.onStream(node, text)`,
+  as it does `onLog`.
+- **Tokens.** `studioModel().complete` returns `usage` (the input count taken
+  before the call, and one `countTokens` on the reply). The prompt step logs
+  them on its `model` entry, as the code step does. They are counted with the
+  model's own tokenizer through VS Code, not billing, so the pages say "≈". A
+  failed count leaves them out; it never fails the step.
+  `runTimeline` sums each node's `model` entries (all calls and attempts) and
+  the run's total; a log with no counts shows none. The Runs view prints them
+  with the step's facts and in the run's header.
+- **The chat card.** The host keeps the running step's character count and its
+  last 2,000 characters (`LiveRun.stream`) and posts them with the existing
+  250 ms throttle, only for the step that is running. The page shows "Model
+  answering… 1,240 characters" and a **Live output** `<details>`, collapsed
+  by default (its open state survives a redraw), holding the tail as plain
+  text in a `<pre aria-live="off">`: nothing in it is parsed as markup. The
+  tail is dropped when the step ends (or waits, fails, stops) and cleared by a
+  new call. Done steps show "≈ 3.1k in · 0.4k out" (a count under 100 is
+  exact, above it rounded to 0.1k), and the card a "Tokens" line for the run.
+  The counts are saved with the chat's steps; the text is not.
+- **Not done:** streaming in the diagram or the Runs view, the planning reply,
+  and cost.
+- **Not verified until run in VS Code:** the rate at which real Copilot
+  models deliver fragments, and their `countTokens` figures. Tests use scripted
+  models that stream in fragments.
+- Tested by `src/test/studioEngineSmoke.js` (store, prompt step, tokens),
+  `src/test/studioCodeStepSmoke.js` (router and code step),
+  `src/test/studioChatSmoke.js` (throttle, tail, clearing, saved chat, and the
+  whole path over the real `StudioRuns`), `src/test/studioRunsSmoke.js` (sums)
+  and `src/test/studioChatUi.js` (screenshot
+  `55-studio-chat-run-streaming.png`).
+
 ## Phases
 
 Each phase ends with something usable on its own.

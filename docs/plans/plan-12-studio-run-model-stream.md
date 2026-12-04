@@ -1,6 +1,6 @@
 # Plan 12 — Show the model's answer as it is written, and tokens per step
 
-Status: approved
+Status: implemented
 Date: 2026-11-22
 Branch: `feat/studio-run-model-stream`
 Baseline: `main` at `4fe5d23e5d17283e1987a4ed31c452e0a5034ac9`
@@ -148,3 +148,15 @@ Default (`AGENTS.md`). Scripted models in tests stream their reply in fragments.
 ## Open questions
 
 None.
+
+## As built (adaptations to the base)
+
+Built on plan 11's branch (`539babe`), which sits on plan 10. Where this plan assumed older code:
+
+- `StudioRuns.run` and `retry`/`skip` (plans 10 and 11) already forward `onLog`; `onStream` is added beside it in `RunOptions`, and subscribed in `drive`, which both paths go through. The chat's `follow` (plan 10/11) passes it to `run`, `retry` and `skip`.
+- `ChatRunStep` (plan 10) gained `inputTokens`/`outputTokens`, filled from `runTimeline` in `refreshSteps`; the stream (count and tail) lives only on the host's `LiveRun` and is added to the posted run in `runView`, never to the saved `ChatRun`.
+- The step ends the stream where `refreshSteps` sees it leave `pending`/`running`; a step not started yet keeps its stream, since its first fragments can arrive before its `node` entry is read.
+- A new model call clears the stream with an empty fragment sent by the step (prompt step per attempt, code step per router call), not only by the router's repair attempt. Without that, a second call's text would append to the first's tail.
+- `studioModels.ts` (changed on `main` by `cc4cac8`): `complete` keeps its refusal loop; the next model starts with an empty fragment.
+- Token labels: a count under 100 is printed exactly, otherwise rounded to 0.1k (so `400` reads `0.4k`, as in Decision 4).
+- Existing expectations changed because prompt steps now log tokens: the chat smoke's first activity line now reads `Model … answered (N in, M out)`, and in screenshot 46 the first step reads "Done · 10 s · ≈ 0.9k in · 40 out" with a "Tokens" line (its scripted log already carried counts).
