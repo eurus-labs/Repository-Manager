@@ -263,6 +263,215 @@ async function main() {
       watch.dispose();
     }
 
+    // ---- Plan 11: retry or skip the step a run failed or stopped at, with the run's own workflow.
+    {
+      const { recoveryOptions, recoverInterruptedSteps } = require('../../out/studio/engine.js');
+      const ran = [];
+      const failing = new Set();
+      const probe = {
+        type: 'probe', title: 'Probe', effect: 'read', required: [], optional: ['value', 'items', 'ok'],
+        async run(input, context) {
+          ran.push(context.node.id);
+          if (failing.has(context.node.id)) { throw new Error(`${context.node.id} broke`); }
+          return { value: `from ${context.node.id}`, items: ['x'], ok: true };
+        }
+      };
+      let reviews = 0;
+      const reviewed = {
+        type: 'reviewed', title: 'Reviewed', effect: 'read', required: [], single: true,
+        async run(_input, context) { ran.push(context.node.id); return { n: ++reviews }; },
+        review: { maxAttempts: 3, preview: output => `result ${output.n}`, verdict: () => 'passed', feedback: () => 'again', undo: async () => [] }
+      };
+      const own = stepRegistry([probe, reviewed]);
+      const work = path.join(base, 'recovery-workspace');
+      fs.mkdirSync(work, { recursive: true });
+      const recoveryStore = new RunStore(path.join(base, 'recovery-runs'));
+      const runner = new WorkflowEngine({ root: work, steps: own, store: recoveryStore });
+      const node = (id, extra = {}) => ({ id, type: 'probe', title: id.toUpperCase(), ...extra });
+      const text = value => JSON.stringify(value);
+      const snapshot = async state => text([state, await recoveryStore.readLog(state.id)]);
+      const types = async state => (await recoveryStore.readLog(state.id)).map(entry => entry.type);
+      const check = value => assert.deepEqual(validateWorkflow(value, own).map(problem => `${problem.where}: ${problem.message}`), []);
+
+      // Retry a failed step: it runs again, then the run goes on; what was done is not run again.
+      const chain = workflow({ nodes: [node('a'), node('b', { with: { value: '${a.output.value}' } }), node('c', { with: { value: '${a.output.value}' } })],
+        edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }] });
+      check(chain);
+      failing.add('b');
+      let state = await runner.start(chain, 'hash', {});
+      state = await runner.continue(chain, state, never);
+      assert.deepEqual([state.status, state.nodes.b.status, ran.join()], ['failed', 'failed', 'a,b']);
+      const firstOutput = JSON.stringify(state.nodes.a.output);
+      assert.deepEqual(recoveryOptions(state, chain), { node: 'b', title: 'B' }, 'a skippable step names no refusal');
+      failing.delete('b');
+      state = await runner.retry(state, chain);
+      assert.deepEqual([state.status, state.nodes.b.status, state.error], ['running', 'pending', undefined]);
+      state = await runner.continue(chain, state, never);
+      assert.deepEqual([state.status, ran.join()], ['done', 'a,b,b,c'], 'a ran once, b twice, c once');
+      assert.equal(JSON.stringify(state.nodes.a.output), firstOutput, 'a done step\'s output changed');
+      const retried = (await recoveryStore.readLog(state.id)).find(entry => entry.type === 'retry');
+      assert.deepEqual([retried.node, retried.by], ['b', 'person']);
+      assert.equal((await recoveryStore.load(state.id)).nodes.b.status, 'done');
+
+      // A step that is not the one the run ended at is refused, and so is a run that is not over; nothing changes.
+      failing.add('b');
+      ran.length = 0;
+      state = await runner.continue(chain, await runner.start(chain, 'hash', {}), never);
+      const before = await snapshot(state);
+      await assert.rejects(runner.retry(state, chain, 'a'), /ended at "b"/);
+      await assert.rejects(runner.skip(state, chain, 'c'), /ended at "b"/);
+      assert.equal(await snapshot(state), before, 'a refusal changed the state or the log');
+      assert.match(recoveryOptions({ ...state, status: 'done' }, chain).unavailable, /done/);
+      for (const status of ['done', 'waiting', 'running']) {
+        const other = { ...JSON.parse(text(state)), status };
+        await assert.rejects(runner.retry(other, chain), new RegExp(status));
+        await assert.rejects(runner.skip(other, chain), new RegExp(status));
+      }
+      assert.equal(await snapshot(state), before);
+      state = await runner.retry(state, chain, 'b');
+      assert.equal(state.status, 'running');
+      failing.delete('b');
+
+      // Stopped at a gate (rejected): the gate asks again.
+      const asking = workflow({ nodes: [{ id: 'ask', type: 'gate', with: { title: 'Go on?' } }, node('after')], edges: [{ from: 'ask', to: 'after' }] });
+      state = await runner.continue(asking, await runner.start(asking, 'hash', {}), never);
+      state = await runner.answer(state, false);
+      assert.deepEqual([state.status, state.approvals.ask], ['stopped', 'rejected']);
+      state = await runner.retry(state, asking);
+      assert.equal(state.approvals.ask, undefined, 'the rejected answer was kept');
+      state = await runner.continue(asking, state, never);
+      assert.deepEqual([state.status, state.waiting.node, state.waiting.kind], ['waiting', 'ask', 'gate']);
+
+      // Approved, then stopped before it ran: retrying asks again; the old approval does not carry over.
+      const writing = workflow({ nodes: [node('a'), { id: 'w', type: 'file.write', with: { path: 'again.txt', content: 'x' } }], edges: [{ from: 'a', to: 'w' }] });
+      state = await runner.continue(writing, await runner.start(writing, 'hash', {}), never);
+      state = await runner.continue(writing, await runner.answer(state, true), { cancelled: true });
+      assert.deepEqual([state.status, state.approvals.w, state.nodes.w.status], ['stopped', 'approved', 'pending']);
+      assert.deepEqual(recoveryOptions(state, writing), { node: 'w', title: 'w' });
+      state = await runner.retry(state, writing);
+      assert.equal(state.approvals.w, undefined, 'an approved effect was not removed');
+      state = await runner.continue(writing, state, never);
+      assert.deepEqual([state.status, state.waiting?.node, state.waiting?.kind], ['waiting', 'w', 'effect'], 'the effect ran again without asking');
+      assert.equal(fs.existsSync(path.join(work, 'again.txt')), false, 'written without a new approval');
+
+      // Stopped at a code step's review: the attempts go on counting.
+      const reviewing = workflow({ nodes: [{ id: 'r', type: 'reviewed', title: 'R' }] });
+      check(reviewing);
+      ran.length = 0;
+      state = await runner.continue(reviewing, await runner.start(reviewing, 'hash', {}), never);
+      assert.deepEqual([state.status, state.waiting.kind, state.attempts.r], ['waiting', 'review', 1]);
+      state = await runner.answer(state, 'stop', reviewing);
+      assert.deepEqual([state.status, state.nodes.r.status], ['stopped', 'pending']);
+      state = await runner.retry(state, reviewing);
+      assert.equal(state.attempts.r, 1, 'the attempts were reset');
+      state = await runner.continue(reviewing, state, never);
+      assert.deepEqual([state.status, state.attempts.r, state.waiting.attempts], ['waiting', 2, 2]);
+
+      // An interrupted run (VS Code closed) is retried from its interrupted step.
+      const cutShort = workflow({ nodes: [node('a'), node('b', { with: { value: '${a.output.value}' } })], edges: [{ from: 'a', to: 'b' }] });
+      const cut = await runner.start(cutShort, 'hash', {});
+      await recoverInterruptedSteps(recoveryStore);
+      state = await recoveryStore.load(cut.id);
+      assert.deepEqual([state.status, state.interrupted.node, state.nodes.a.status], ['failed', 'a', 'failed']);
+      ran.length = 0;
+      state = await runner.retry(state, cutShort);
+      assert.deepEqual([state.status, state.interrupted], ['running', undefined], 'a retried run is still called interrupted');
+      state = await runner.continue(cutShort, state, never);
+      assert.deepEqual([state.status, ran.join()], ['done', 'a,b']);
+
+      // Skip: a failed step no later step reads; the step reached only through an edge from it is skipped too.
+      const branches = workflow({ nodes: [node('a'), node('b'), node('c'), node('d', { with: { value: '${a.output.value}' } })],
+        edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'a', to: 'd' }] });
+      check(branches);
+      failing.add('b');
+      ran.length = 0;
+      state = await runner.continue(branches, await runner.start(branches, 'hash', {}), never);
+      assert.deepEqual([state.status, state.nodes.b.status], ['failed', 'failed']);
+      state = await runner.skip(state, branches);
+      assert.deepEqual([state.status, state.nodes.b.status, state.error], ['running', 'skipped', undefined]);
+      state = await runner.continue(branches, state, never);
+      assert.deepEqual([state.status, state.nodes.b.status, state.nodes.c.status, state.nodes.d.status], ['done', 'skipped', 'skipped', 'done']);
+      assert.equal(ran.includes('c'), false, 'a step reached only through the skipped one ran');
+      const skips = (await recoveryStore.readLog(state.id)).filter(entry => entry.type === 'skip');
+      assert.deepEqual(skips.map(entry => [entry.node, entry.by]), [['b', 'person'], ['c', undefined]], 'the person\'s skip and the edge rule\'s are told apart');
+      failing.delete('b');
+
+      // Skip refused when a later step reads the output: in "with", in "forEach", or in an edge condition.
+      const reading = workflow({ nodes: [node('b'), node('c', { title: 'Summary', with: { value: '${b.output.value}' } }),
+        node('d', { title: 'Each', forEach: '${b.output.items}', with: { value: '${item}' } }), node('x'), node('e', { title: 'Maybe' })],
+      edges: [{ from: 'b', to: 'c' }, { from: 'b', to: 'd' }, { from: 'b', to: 'x' }, { from: 'x', to: 'e', when: '${b.output.ok}' }] });
+      check(reading);
+      failing.add('b');
+      state = await runner.continue(reading, await runner.start(reading, 'hash', {}), never);
+      assert.equal(state.status, 'failed');
+      const refusedAt = await snapshot(state);
+      const options = recoveryOptions(state, reading);
+      assert.equal(options.node, 'b');
+      assert.match(options.skipRefused, /^Skip is not possible: Summary, Each, Maybe use this step's output\. Retry it, or start a new run\.$/);
+      await assert.rejects(runner.skip(state, reading), /Skip is not possible: Summary, Each, Maybe use this step's output\. Retry it, or start a new run\./);
+      assert.equal(await snapshot(state), refusedAt, 'a refused skip changed the state or the log');
+      assert.ok(!(await types(state)).includes('skip'));
+      // Retry is still allowed there.
+      failing.delete('b');
+      state = await runner.continue(reading, await runner.retry(state, reading), never);
+      assert.equal(state.status, 'done');
+    }
+
+    // ---- Plan 12: the model's text streams to listeners, never into the log; tokens are logged.
+    {
+      const streamStore = new RunStore(path.join(base, 'stream-runs'));
+      const flow = workflow({
+        prompts: { p: { instructions: 'Say it.' } },
+        nodes: [{ id: 'ask', type: 'prompt', prompt: 'p', with: { input: 'x' } }]
+      });
+      const calls = [];
+      const streaming = { complete: async (prompt, signal, selector, onText) => {
+        calls.push(typeof onText);
+        onText?.('{"a":');
+        onText?.('1}');
+        return { text: '{"a":1}', model: 'Scripted', usage: { inputTokens: 120, outputTokens: 7 } };
+      } };
+      const runner = new WorkflowEngine({ root: base, steps, store: streamStore, model: streaming });
+      let begun = await runner.start(flow, 'hash', {});
+      const seen = [];
+      const other = [];
+      const listener = streamStore.onStream((runId, node, text) => { (runId === begun.id ? seen : other).push([node, text]); });
+      begun = await runner.continue(flow, begun, never);
+      assert.equal(begun.status, 'done', begun.error);
+      assert.deepEqual(begun.nodes.ask.output, { a: 1 });
+      assert.deepEqual(calls, ['function'], 'the prompt step gave the model no onText');
+      // A new call clears first (an empty fragment), then the fragments come in order.
+      assert.deepEqual(seen, [['ask', ''], ['ask', '{"a":'], ['ask', '1}']]);
+      assert.deepEqual(other, []);
+      const log = await streamStore.readLog(begun.id);
+      const modelEntry = log.find(entry => entry.type === 'model');
+      assert.equal(modelEntry.inputTokens, 120);
+      assert.equal(modelEntry.outputTokens, 7);
+      const raw = fs.readFileSync(path.join(base, 'stream-runs', begun.id, 'log.jsonl'), 'utf8');
+      assert.ok(!raw.includes('{"a":') && !raw.includes('late'), 'stream text reached log.jsonl');
+      assert.deepEqual(log.map(entry => entry.type), ['start', 'node', 'model', 'done', 'finish'], 'streaming changed the log');
+      // A listener stops after dispose().
+      listener.dispose();
+      streamStore.stream(begun.id, 'ask', 'late');
+      assert.equal(seen.length, 3);
+      // A listener that throws does not stop the others or the call.
+      const sound = [];
+      const bad = streamStore.onStream(() => { throw new Error('bad listener'); });
+      const good = streamStore.onStream((runId, node, text) => sound.push(text));
+      const quiet = console.error;
+      console.error = () => undefined;
+      try { streamStore.stream(begun.id, 'ask', 'x'); } finally { console.error = quiet; }
+      assert.deepEqual(sound, ['x']);
+      bad.dispose();
+      good.dispose();
+      // A model that gives no usage (or none counted) still logs its answer, without token counts.
+      const bare = new WorkflowEngine({ root: base, steps, store: streamStore, model: { complete: async () => ({ text: '{"a":2}', model: 'Scripted' }) } });
+      const second = await bare.continue(flow, await bare.start(flow, 'hash', {}), never);
+      assert.equal(second.status, 'done', second.error);
+      const bareModel = (await streamStore.readLog(second.id)).find(entry => entry.type === 'model');
+      assert.equal(bareModel.inputTokens, undefined);
+    }
+
     console.log('Studio engine smoke passed');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

@@ -18,6 +18,8 @@
   let state = null;
   // Which "Activity (N)" lists the reader opened, by run id: a re-render keeps them open.
   const openActivity = new Set();
+  // Which "Live output" blocks the reader opened, by run id and step: a re-render keeps them open.
+  const openLive = new Set();
   let ticker = null;
 
   const el = (tag, attributes = {}, ...children) => {
@@ -54,6 +56,27 @@
     if (!Number.isFinite(started)) return '';
     const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  /** "≈ 3.1k in · 0.4k out": counted by the model's tokenizer, not billed, so it says ≈. */
+  function tokenWords(input, output) {
+    const short = count => count < 100 ? String(count) : `${(Math.round(count / 100) / 10).toFixed(1)}k`;
+    return `≈ ${short(input)} in · ${short(output)} out`;
+  }
+
+  /** "Model answering… 1,240 characters", and the tail of what it wrote, collapsed, as plain text. */
+  function liveOutput(run, step) {
+    const stream = step.stream;
+    if (!stream) return null;
+    const key = `${run.id}/${step.id}`;
+    const tail = el('pre', { class: 'live-text', 'aria-live': 'off', tabindex: '0', 'aria-label': `Latest text from ${step.title || step.id}` }, stream.tail);
+    const details = el('details', { class: 'live-output', 'data-key': `live-${key}`, open: openLive.has(key),
+      ontoggle: event => { if (event.target.open) openLive.add(key); else openLive.delete(key); } },
+      el('summary', {}, 'Live output'), tail);
+    // An open block follows the end of the text, as a terminal does.
+    if (openLive.has(key)) requestAnimationFrame(() => { tail.scrollTop = tail.scrollHeight; });
+    return el('div', { class: 'live-stream flex-full' },
+      el('p', { class: 'live-line', 'data-chars': stream.chars }, `Model answering… ${stream.chars.toLocaleString('en-US')} characters`), details);
   }
 
   const modelName = selector => (state.models.find(model => model.selector === selector) || {}).name;
@@ -148,20 +171,29 @@
     const view = draft.view;
     const editable = draft.status === 'current' && !state.busy;
     const busy = Boolean(state.busy);
-    const problems = draft.problems.length
-      ? el('details', { class: 'problems', open: draft.status === 'current' || draft.status === 'proposed' },
-          el('summary', {}, `${draft.problems.length} problem${draft.problems.length === 1 ? '' : 's'}: it cannot run until they are fixed`),
-          el('ul', {}, draft.problems.slice(0, 12).map(problem => el('li', {}, el('code', {}, problem.where), ' ', problem.message))))
+    // Errors stop a run; warnings (plan 9) are advice to read first and leave Run on.
+    const errors = draft.problems.filter(problem => problem.severity !== 'warning');
+    const warnings = draft.problems.filter(problem => problem.severity === 'warning');
+    const open = draft.status === 'current' || draft.status === 'proposed';
+    const problems = errors.length
+      ? el('details', { class: 'problems', open },
+          el('summary', {}, `${errors.length} problem${errors.length === 1 ? '' : 's'}: it cannot run until they are fixed`),
+          el('ul', {}, errors.slice(0, 12).map(problem => el('li', {}, el('code', {}, problem.where), ' ', problem.message))))
+      : null;
+    const advice = warnings.length
+      ? el('details', { class: 'warnings', 'data-testid': 'warnings', open },
+          el('summary', {}, 'Check before running'),
+          el('ul', {}, warnings.slice(0, 12).map(problem => el('li', {}, el('code', {}, problem.where), ' ', problem.message))))
       : null;
     let actions = null;
     if (draft.status === 'current') {
       actions = el('div', { class: 'actions' },
-        el('button', { type: 'button', class: 'primary', disabled: busy || !state.folder || draft.problems.length > 0,
-          title: !state.folder ? 'Open a folder to run a plan' : draft.problems.length ? 'Fix the problems first' : 'Run this plan',
+        el('button', { type: 'button', class: 'primary', disabled: busy || !state.folder || errors.length > 0,
+          title: !state.folder ? 'Open a folder to run a plan' : errors.length ? 'Fix the problems first' : 'Run this plan',
           onclick: () => vscode.postMessage({ type: 'run' }) }, 'Run'),
         el('button', { type: 'button', disabled: busy || !state.folder, onclick: () => vscode.postMessage({ type: 'openDiagram' }) }, 'Open in diagram'),
         el('button', { type: 'button', disabled: busy || !state.folder, onclick: () => vscode.postMessage({ type: 'save' }) }, state.file ? 'Saved' : 'Save as workflow'),
-        el('button', { type: 'button', disabled: busy || draft.problems.length > 0, title: draft.problems.length ? 'Fix the problems first' : 'Export this plan as a .workflow.json to share',
+        el('button', { type: 'button', disabled: busy || errors.length > 0, title: errors.length ? 'Fix the problems first' : 'Export this plan as a .workflow.json to share',
           onclick: () => vscode.postMessage({ type: 'export' }) }, 'Export…'));
     } else if (draft.status === 'proposed') {
       actions = el('div', { class: 'actions' },
@@ -186,7 +218,7 @@
     return el('article', { class: `card ${draft.status}`, 'data-card': draft.status },
       header,
       collapsed ? null : [draft.status === 'proposed' ? diffLine(draft.diff) : null, criteriaBlock(view, editable, draft.status === 'proposed' ? draft.diff : null),
-        el('h4', {}, `Steps (${view.steps.length})`), defaults, stepsBlock(view, editable, draft.status === 'proposed' ? draft.diff : null), problems, actions,
+        el('h4', {}, `Steps (${view.steps.length})`), defaults, stepsBlock(view, editable, draft.status === 'proposed' ? draft.diff : null), problems, advice, actions,
         draft.status === 'current' && state.file ? el('p', { class: 'muted' }, `Saved as ${state.file}: changes there show here.`) : null]);
   }
 
@@ -202,8 +234,10 @@
         el('span', { class: 'step-title' }, step.title || step.id),
         el('span', { class: 'step-word' }, word,
           step.outcome === 'running' && step.since ? [' · ', el('span', { class: 'tick', 'data-since': step.since }, elapsed(step.since))] : null,
-          step.outcome === 'done' && typeof step.executionMs === 'number' && step.executionMs >= 1000 ? ` · ${Math.round(step.executionMs / 1000)} s` : null),
+          step.outcome === 'done' && typeof step.executionMs === 'number' && step.executionMs >= 1000 ? ` · ${Math.round(step.executionMs / 1000)} s` : null,
+          step.outcome !== 'running' && typeof step.inputTokens === 'number' ? [' · ', el('span', { class: 'step-tokens', title: 'Counted with the model\'s own tokenizer, not from billing' }, tokenWords(step.inputTokens, step.outputTokens || 0))] : null),
         step.error && step.outcome === 'failed' ? el('span', { class: 'error-text step-error' }, step.error) : null,
+        step.outcome === 'running' ? liveOutput(run, step) : null,
         lines.length ? el('ul', { class: 'activity recent', 'aria-label': `What ${step.title || step.id} is doing`, 'aria-live': 'off' },
           lines.map(line => el('li', { class: line.ok === false ? 'bad' : '' }, line.text))) : null);
     }));
@@ -213,7 +247,13 @@
           el('summary', {}, `Activity (${activity.length})`),
           el('ul', { class: 'activity', 'aria-live': 'off' }, activity.map(line => el('li', { class: line.ok === false ? 'bad' : '' }, line.text))))
       : null;
-    return [list, more];
+    // The run's total over the steps that have counts.
+    const counted = steps.filter(step => typeof step.inputTokens === 'number');
+    const total = counted.length
+      ? el('p', { class: 'run-tokens muted', 'data-run-tokens': '', title: 'Counted with the model\'s own tokenizer, not from billing' },
+          `Tokens ${tokenWords(counted.reduce((sum, step) => sum + step.inputTokens, 0), counted.reduce((sum, step) => sum + (step.outputTokens || 0), 0))}`)
+      : null;
+    return [list, total, more];
   }
 
   function runCard(message) {
@@ -227,7 +267,22 @@
         ? el('section', { class: 'criteria' }, el('h4', {}, 'Check it against'), el('ul', {}, run.criteria.map(text => el('li', {}, text))),
             el('p', { class: 'muted' }, 'The run does not check these itself: look at what it wrote.'))
         : null,
-      run.status === 'waiting' ? el('p', { class: 'muted' }, 'Closed without an answer: Show Workflow Runs takes it up again.') : null);
+      run.status === 'waiting' ? el('p', { class: 'muted' }, 'Closed without an answer: Show Workflow Runs takes it up again.') : null,
+      recoveryActions(run));
+  }
+
+  /** Retry or Skip on a failed or stopped run: the step it ended at, and why Skip is refused when it is. */
+  function recoveryActions(run) {
+    const recovery = run.recovery;
+    if (!recovery || state.busy) return null;
+    const name = recovery.title || recovery.node;
+    return el('div', { class: 'run-actions' },
+      el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'primary', 'data-action': 'retryRun', title: 'Run this step again, then go on',
+          onclick: () => vscode.postMessage({ type: 'retryRun', id: run.id, node: recovery.node }) }, `Retry ${name}`),
+        el('button', { type: 'button', 'data-action': 'skipRun', disabled: Boolean(recovery.skipRefused), title: recovery.skipRefused || 'Mark this step skipped, then go on',
+          onclick: () => vscode.postMessage({ type: 'skipRun', id: run.id, node: recovery.node }) }, `Skip ${name}`)),
+      recovery.skipRefused ? el('p', { class: 'muted', 'data-skip-refused': '' }, recovery.skipRefused) : null);
   }
 
   function render() {

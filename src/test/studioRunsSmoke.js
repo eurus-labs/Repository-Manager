@@ -173,6 +173,90 @@ async function main() {
     // Waiting for a person is waiting, not running; a skipped step is skipped.
     assert.deepEqual(live('waiting', [{ at: at(1), type: 'node', node: 'a' }, { at: at(2), type: 'done', node: 'a' }, { at: at(3), type: 'skip', node: 'b' }, { at: at(4), type: 'waiting', node: 'c', kind: 'gate' }], { a: { status: 'done' }, b: { status: 'skipped' } }),
       [['a', 'done'], ['b', 'skipped'], ['c', 'waiting']]);
+    // ---- Plan 11: a retried step reads "failed, retried, done"; a skip by the person reads "Skipped by you",
+    // ---- apart from the skip of an edge condition; the page offers Retry and Skip on a failed or stopped run.
+    {
+      const two = { nodes: [{ id: 'a', type: 'prompt', title: 'First' }, { id: 'b', type: 'code', title: 'Second' }] };
+      const failedLog = [{ at: at(1), type: 'node', node: 'a' }, { at: at(2), type: 'done', node: 'a' }, { at: at(3), type: 'node', node: 'b' },
+        { at: at(4), type: 'finish', status: 'failed', node: 'b', error: 'boom' }];
+      const second = result => result.nodes.find(node => node.node === 'b');
+      const retried = runTimeline({ state: state('r', 'done', { nodes: { a: { status: 'done' }, b: { status: 'done' } } }), log: [...failedLog,
+        { at: at(5), type: 'retry', node: 'b', by: 'person' }, { at: at(6), type: 'node', node: 'b' }, { at: at(7), type: 'done', node: 'b' }, { at: at(7), type: 'finish', status: 'done' }] }, two);
+      assert.deepEqual([second(retried).outcome, second(retried).runs, second(retried).history, second(retried).error], ['done', 2, ['failed', 'retried', 'done'], undefined]);
+      assert.equal(runTimeline({ state: state('r', 'done', { nodes: { a: { status: 'done' }, b: { status: 'done' } } }), log: failedLog.slice(0, 2) }, two).nodes[0].history, undefined, 'a step never retried has no history');
+      // Retried and failed again: both failures are told.
+      const again = runTimeline({ state: state('r', 'failed', { nodes: { a: { status: 'done' }, b: { status: 'failed', error: 'again' } } }), log: [...failedLog,
+        { at: at(5), type: 'retry', node: 'b', by: 'person' }, { at: at(6), type: 'node', node: 'b' }, { at: at(7), type: 'finish', status: 'failed', node: 'b', error: 'again' }] }, two);
+      assert.deepEqual([second(again).outcome, second(again).history, second(again).error], ['failed', ['failed', 'retried', 'failed'], 'again']);
+      // Retried after a stop (a rejected gate): "rejected, retried, waiting".
+      const rejected = runTimeline({ state: state('r', 'waiting', { nodes: { a: { status: 'done' } }, waiting: { node: 'b' } }), log: [{ at: at(1), type: 'node', node: 'a' }, { at: at(2), type: 'done', node: 'a' },
+        { at: at(3), type: 'waiting', node: 'b', kind: 'gate' }, { at: at(4), type: 'approval', node: 'b', approved: false }, { at: at(4), type: 'finish', status: 'stopped', reason: 'Not approved' },
+        { at: at(5), type: 'retry', node: 'b', by: 'person' }, { at: at(6), type: 'waiting', node: 'b', kind: 'gate' }] }, two);
+      assert.deepEqual([second(rejected).outcome, second(rejected).history], ['waiting', ['stopped', 'retried', 'waiting']]);
+
+      const byPerson = runTimeline({ state: state('s', 'done', { nodes: { a: { status: 'done' }, b: { status: 'skipped' } } }), log: [...failedLog,
+        { at: at(5), type: 'skip', node: 'b', by: 'person' }, { at: at(5), type: 'finish', status: 'done' }] }, two);
+      assert.deepEqual([second(byPerson).outcome, second(byPerson).skippedBy, second(byPerson).error], ['skipped', 'you', undefined]);
+      const byEdge = runTimeline({ state: state('s', 'done', { nodes: { a: { status: 'done' }, b: { status: 'skipped' } } }), log: [failedLog[0], failedLog[1], { at: at(3), type: 'skip', node: 'b' }, { at: at(4), type: 'finish', status: 'done' }] }, two);
+      assert.deepEqual([second(byEdge).outcome, second(byEdge).skippedBy], ['skipped', undefined]);
+
+      const page = (status, nodes, log, actions, extra = {}) => {
+        const record = { state: state('p1', status, { nodes, ...extra }), log };
+        return renderRunsPage({ records: [record], filter: {}, nonce: 'n', cspSource: 'c', selected: { record, timeline: runTimeline(record, two), actions } });
+      };
+      const html = page('failed', { a: { status: 'done' }, b: { status: 'failed', error: 'boom' } }, failedLog, { node: 'b', title: 'Second' });
+      assert.match(html, /<button type="button" data-action="retry" data-run="p1" data-node="b">Retry Second<\/button>/);
+      assert.match(html, /<button type="button" data-action="skip" data-run="p1" data-node="b">Skip Second<\/button>/);
+      const refused = page('stopped', { a: { status: 'done' } }, failedLog.slice(0, 3), { node: 'b', title: 'Second', skipRefused: 'Skip is not possible: Third use this step\'s output. Retry it, or start a new run.' });
+      assert.match(refused, /<button type="button" data-action="skip" data-run="p1" data-node="b" disabled title="Skip is not possible: Third use this step&#39;s output\. Retry it, or start a new run\.">Skip Second<\/button>/);
+      assert.match(refused, /data-action="retry"/);
+      // No buttons when the run offers none (done, waiting, running) or the page was given none.
+      for (const none of [page('done', { a: { status: 'done' }, b: { status: 'done' } }, failedLog, undefined), page('failed', { a: { status: 'done' } }, failedLog, { unavailable: 'x' })]) {
+        assert.doesNotMatch(none, /data-action="retry"|data-action="skip"/);
+      }
+      // The history and the person's skip are in the words of the step.
+      const worded = page('done', { a: { status: 'done' }, b: { status: 'done' } }, [...failedLog, { at: at(5), type: 'retry', node: 'b', by: 'person' }, { at: at(6), type: 'node', node: 'b' }, { at: at(7), type: 'done', node: 'b' }], undefined);
+      assert.match(worded, /failed, retried, done/);
+      assert.match(page('done', { a: { status: 'done' }, b: { status: 'skipped' } }, [...failedLog, { at: at(5), type: 'skip', node: 'b', by: 'person' }], undefined), /Skipped by you/);
+      assert.doesNotMatch(page('done', { a: { status: 'done' }, b: { status: 'skipped' } }, [failedLog[0], failedLog[1], { at: at(3), type: 'skip', node: 'b' }], undefined), /Skipped by you/);
+    }
+
+    // Plan 12: tokens summed per node (over every call and attempt) and per run; old logs show none.
+    {
+      const { formatTokens } = out('runsReport.js');
+      const two = { nodes: [{ id: 'a', type: 'prompt', title: 'Ask' }, { id: 'b', type: 'code', title: 'Code' }, { id: 'c', type: 'gate', title: 'Gate' }] };
+      const log = [
+        { at: at(0), type: 'start' },
+        { at: at(1), type: 'node', node: 'a' },
+        { at: at(2), type: 'model', node: 'a', model: 'm', attempt: 0, inputTokens: 1200, outputTokens: 100 },
+        { at: at(3), type: 'model', node: 'a', model: 'm', attempt: 1, inputTokens: 1300, outputTokens: 50 },
+        { at: at(4), type: 'done', node: 'a' },
+        { at: at(5), type: 'node', node: 'b' },
+        { at: at(6), type: 'model', node: 'b', model: 'm', inputTokens: 600, outputTokens: 250 },
+        { at: at(7), type: 'model', node: 'b', model: 'm' },
+        { at: at(8), type: 'done', node: 'b' },
+        { at: at(9), type: 'finish', status: 'done' }
+      ];
+      const record = { state: state('tok', 'done'), log };
+      const timeline = runTimeline(record, two);
+      const byNode = id => timeline.nodes.find(node => node.node === id);
+      assert.deepEqual([byNode('a').inputTokens, byNode('a').outputTokens], [2500, 150]);
+      assert.deepEqual([byNode('b').inputTokens, byNode('b').outputTokens], [600, 250], 'an entry without counts changed the sum');
+      assert.deepEqual([byNode('c').inputTokens, byNode('c').outputTokens], [undefined, undefined]);
+      assert.deepEqual([timeline.inputTokens, timeline.outputTokens], [3100, 400]);
+      // A log without any counts (an old run) shows none, not zero.
+      const old = runTimeline({ state: state('old', 'done'), log: log.filter(entry => entry.type !== 'model') }, two);
+      assert.deepEqual([old.inputTokens, old.outputTokens, old.nodes.map(node => node.inputTokens)], [undefined, undefined, [undefined, undefined, undefined]]);
+      assert.equal(formatTokens(3100, 400), '≈ 3.1k in · 0.4k out');
+      assert.equal(formatTokens(850, 0), '≈ 0.9k in · 0 out');
+      assert.equal(formatTokens(99, 100), '≈ 99 in · 0.1k out');
+      const html = renderRunsPage({ records: [record], filter: {}, nonce: 'n', cspSource: 'c', selected: { record, timeline } });
+      assert.match(html, /≈ 2\.5k in · 0\.2k out/, 'the step\'s tokens are not on the page');
+      assert.match(html, /≈ 3\.1k in · 0\.4k out/, 'the run\'s tokens are not on the page');
+      const oldHtml = renderRunsPage({ records: [{ state: state('old', 'done'), log: [] }], filter: {}, nonce: 'n', cspSource: 'c', selected: { record: { state: state('old', 'done'), log: [] }, timeline: old } });
+      assert.doesNotMatch(oldHtml, /≈/);
+    }
+
     console.log('Studio runs smoke passed');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

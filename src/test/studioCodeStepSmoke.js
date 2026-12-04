@@ -704,6 +704,65 @@ async function main() {
     }
   }
 
+  // ---- Plan 12: the router's text streams to the run's listeners, per call; a repair attempt starts with ''.
+  {
+    const { CopilotRouter } = require(path.join(__dirname, '../../out/agent/lmRouter.js'));
+    const replies = [['{"tool": {"na', 'me": "read_file", "inp', 'ut": {"path": "a.js"}}}'], ['not json'], ['{"final": ', '{"summary": "ok"}}']];
+    const model = {
+      id: 'm', name: 'Model', version: '1', maxInputTokens: 100000, countTokens: async text => Math.ceil(text.length / 4),
+      sendRequest: async () => { const parts = replies.shift(); return { text: (async function* () { for (const part of parts) { yield part; } })() }; }
+    };
+    const copilot = new CopilotRouter({ selectModel: async () => model, user: text => ({ role: 'user', text }) });
+    const tools = [{ name: 'read_file', description: 'Read.', input_schema: { type: 'object' } }];
+    const token = { isCancellationRequested: false };
+    const got = [];
+    const first = await copilot.call('System.', [{ role: 'user', content: 'Task' }], tools, token, text => got.push(text));
+    assert.equal(first.stopReason, 'tool_use');
+    assert.deepEqual(got, ['{"tool": {"na', 'me": "read_file", "inp', 'ut": {"path": "a.js"}}}'], 'three fragments, in order');
+    // A reply that is not the protocol is repaired once: the repair attempt starts with an empty fragment.
+    got.length = 0;
+    const second = await copilot.call('System.', [{ role: 'user', content: 'Task' }], tools, token, text => got.push(text));
+    assert.equal(second.stopReason, 'end_turn');
+    assert.deepEqual(got, ['not json', '', '{"final": ', '{"summary": "ok"}}']);
+    // A listener that throws does not break the call; no listener is the agent's way.
+    replies.push(['{"final": {"x": 1}}'], ['{"final": {"x": 2}}']);
+    const quiet = await copilot.call('S', [{ role: 'user', content: 'T' }], tools, token, () => { throw new Error('bad'); });
+    assert.equal(quiet.stopReason, 'end_turn');
+    const plain = await copilot.call('S', [{ role: 'user', content: 'T' }], tools, token);
+    assert.equal(plain.stopReason, 'end_turn');
+
+    // Through a code step: the step passes its stream to the router, and each call starts with ''.
+    const streamed = [];
+    const turns = [
+      { tool: 'read_file', input: { path: 'src/value.txt' }, parts: ['{"tool": ', '{"name": "read_file"}}'] },
+      { final: 'Looked.', parts: ['{"final": ', '{"summary": "Looked."}}'] }
+    ];
+    const scripted = {
+      call: async (system, messages, toolList, tokenIn, onText) => {
+        const turn = turns.shift();
+        for (const part of turn.parts) { onText?.(part); }
+        return turn.tool
+          ? { stopReason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: turn.tool, input: turn.input }], usage: { inputTokens: 5, outputTokens: 2 }, modelId: 'scripted:1' }
+          : { stopReason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ summary: turn.final }) }], usage: { inputTokens: 6, outputTokens: 3 }, modelId: 'scripted:1' };
+      }
+    };
+    const streamStore = new RunStore(path.join(base, 'stream-runs'));
+    streamStore.onStream((runId, node, text) => streamed.push([node, text]));
+    const code = { ...services([], [], []), router: () => scripted };
+    const engine = new WorkflowEngine({ root: repo, steps, store: streamStore, code });
+    const flow = workflow();
+    let state = await engine.start(flow, 'hash', {});
+    state = await engine.continue(flow, state, never);
+    state = await engine.answer(state, true);
+    state = await engine.continue(flow, state, never);
+    assert.equal(state.waiting.kind, 'review', state.error);
+    assert.deepEqual(streamed, [['fix', ''], ['fix', '{"tool": '], ['fix', '{"name": "read_file"}}'], ['fix', ''], ['fix', '{"final": '], ['fix', '{"summary": "Looked."}}']]);
+    const tokensLogged = (await streamStore.readLog(state.id)).filter(entry => entry.type === 'model').map(entry => [entry.inputTokens, entry.outputTokens]);
+    assert.deepEqual(tokensLogged, [[5, 2], [6, 3]]);
+    assert.ok(!fs.readFileSync(path.join(base, 'stream-runs', state.id, 'log.jsonl'), 'utf8').includes('Looked.\"}}'), 'stream text reached the log');
+    state = await engine.answer(state, 'stop', flow);
+  }
+
   // ---- The planner: code steps may only name the repository's scripts as checks.
   {
     const plan = { reply: 'Plan.', workflow: { title: 'Fix', criteria: ['fixed'], nodes: [{ id: 'fix', type: 'code', with: { task: 'Fix', paths: ['src/'], checks: ['tests'] } }] } };

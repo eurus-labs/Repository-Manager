@@ -32,6 +32,10 @@ const lmModel = (family, name) => ({
     if (reply === undefined) { throw new Error('the script has no reply left'); }
     // A function is a reply that comes later: the test decides when.
     if (typeof reply === 'function') { reply = await reply(); }
+    // `{ fragments, pauseMs }` is a reply that streams: each fragment after a pause.
+    if (reply && Array.isArray(reply.fragments)) {
+      return { text: (async function* () { for (const part of reply.fragments) { await new Promise(resolve => setTimeout(resolve, reply.pauseMs ?? 0)); yield part; } })() };
+    }
     return { text: (async function* () { yield typeof reply === 'string' ? reply : JSON.stringify(reply); })() };
   }
 });
@@ -106,6 +110,7 @@ function scripted(replies) {
   return { calls, complete: async (prompt, _signal, model) => {
     calls.push({ prompt, model });
     const reply = replies.shift();
+    if (reply instanceof Error) { throw reply; }
     return { text: typeof reply === 'string' ? reply : JSON.stringify(reply), model: model ? `Scripted ${model}` : 'Scripted' };
   } };
 }
@@ -342,7 +347,7 @@ async function main() {
     assert.ok(!posted.some(message => /Wait for the current reply/.test(message.notice || '')), 'Chat History was refused after the run');
 
     // A proposed change, accepted, is written to the file.
-    const changed = { ...edited, criteria: ['Two criteria now', 'and this'] };
+    const changed = { ...edited, criteria: ['Two criteria are listed now', 'The second criterion also holds'] };
     lmReplies.push({ reply: 'Changed.', workflow: changed });
     await receive({ type: 'send', text: 'Add a criterion' }); await settle();
     const proposed = last().messages.filter(message => message.draft && message.draft.status === 'proposed');
@@ -350,7 +355,7 @@ async function main() {
     assert.match(lmCalls[lmCalls.length - 1].prompt, /edited in the diagram/, 'the change starts from the file');
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).criteria.length, 1, 'not written before Accept');
     await receive({ type: 'accept', id: proposed[0].id }); await settle();
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).criteria, ['Two criteria now', 'and this']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).criteria, ['Two criteria are listed now', 'The second criterion also holds']);
 
     // Export… writes the accepted plan to share, with requires computed by the same Export; the
     // plan's file is not touched. Cancelling the save dialog writes nothing.
@@ -359,7 +364,7 @@ async function main() {
     answers.save = [{ fsPath: exportedPlan }];
     await receive({ type: 'export' }); await settle();
     const sharedPlan = JSON.parse(fs.readFileSync(exportedPlan, 'utf8'));
-    assert.deepEqual(sharedPlan.criteria, ['Two criteria now', 'and this'], 'Export did not take the accepted plan');
+    assert.deepEqual(sharedPlan.criteria, ['Two criteria are listed now', 'The second criterion also holds'], 'Export did not take the accepted plan');
     assert.deepEqual([sharedPlan.requires.steps, sharedPlan.requires.scripts], [['file.write', 'prompt'], []]);
     assert.match(sharedPlan.requires.extension, /^>=\d+\.\d+\.\d+$/);
     assert.match(last().notice, /^Exported to .*summarize-notes\.workflow\.json\./);
@@ -543,6 +548,79 @@ async function main() {
     assert.equal(burstSaved.activity.length, 50, 'the saved chat keeps the last 50 lines');
     assert.equal(burstSaved.activity[49].text, 'search q229');
 
+    // Plan 12: the model's text streams to the card, throttled, as a count and a tail; it is gone when the
+    // step ends, never saved, and each done step carries its tokens.
+    {
+      const marker = 'STREAMED-TEXT-';
+      const fragment = index => `${marker}${String(index).padStart(3, '0')}`.padEnd(100, 'x');
+      const everything = Array.from({ length: 40 }, (_, index) => fragment(index)).join('');
+      const stamps = [];
+      const view = provider.view.webview;
+      const rawPost = view.postMessage;
+      view.postMessage = async message => { stamps.push(Date.now()); return rawPost(message); };
+      const cardStream = message => runCard(message)?.steps?.find(step => step.id === 'summarize')?.stream;
+      const checkpoints = {};
+      scenario = async (workflow, onUpdate, { onLog, onStream }) => {
+        const state = { id: 'run-stream', status: 'running', nodes: {}, criteria: workflow.criteria };
+        onUpdate({ ...state });
+        onLog({ at: at(5), type: 'node', node: 'summarize' });
+        await settle(300);
+        posted.length = 0; stamps.length = 0;
+        onStream('summarize', '');
+        for (let index = 0; index < 40; index++) { onStream('summarize', fragment(index)); await settle(10); }
+        await settle(300);
+        checkpoints.streaming = { posts: posted.slice(), stamps: stamps.slice() };
+        // A new call clears what the last one showed.
+        onStream('summarize', '');
+        await settle(300);
+        checkpoints.cleared = last();
+        onStream('summarize', 'second call');
+        onLog({ at: at(4), type: 'model', node: 'summarize', model: 'gpt-4o', inputTokens: 3000, outputTokens: 300 });
+        onLog({ at: at(3), type: 'model', node: 'summarize', model: 'gpt-4o', inputTokens: 100, outputTokens: 100 });
+        await settle(300);
+        checkpoints.running = last();
+        onLog({ at: at(2), type: 'done', node: 'summarize' });
+        await settle(300);
+        checkpoints.ended = last();
+        // A fragment that arrives after the step ended shows nothing of it.
+        onStream('summarize', 'late fragment');
+        await settle(300);
+        checkpoints.late = last();
+        const done = { ...state, status: 'done', nodes: { summarize: { status: 'done' } } };
+        onUpdate(done);
+        return done;
+      };
+      posted.length = 0;
+      await provider.receive({ type: 'run' }); await settle(300);
+      view.postMessage = rawPost;
+      assert.deepEqual(posted.map(message => message.notice).filter(Boolean), []);
+      // 40 fragments over about half a second: a few posts, at least 250 ms apart (a trailing post included).
+      const withStream = checkpoints.streaming.posts.filter(message => cardStream(message));
+      assert.ok(withStream.length >= 1 && withStream.length <= 4, `40 fragments posted ${withStream.length} times`);
+      const gaps = checkpoints.streaming.stamps.slice(1).map((stamp, index) => stamp - checkpoints.streaming.stamps[index]);
+      assert.ok(gaps.every(gap => gap >= 240), `posts came ${gaps.join(', ')} ms apart`);
+      const final = cardStream(withStream[withStream.length - 1]);
+      assert.equal(final.chars, 4000, 'the trailing post did not carry the full count');
+      assert.equal(final.tail, everything.slice(-2000), 'the tail is the last 2000 characters, as text');
+      assert.deepEqual(Object.keys(final).sort(), ['chars', 'tail']);
+      assert.equal(runCard(checkpoints.streaming.posts[0]).steps[0].outcome, 'running');
+      // A new call (an empty fragment) cleared the count and the tail.
+      assert.equal(cardStream(checkpoints.cleared), undefined, 'a new call kept the last one\'s text');
+      // The second call's text and the step's tokens, summed over its calls.
+      assert.deepEqual(cardStream(checkpoints.running), { chars: 11, tail: 'second call' });
+      // When the step ended the tail is gone; a late fragment shows nothing; the tokens stay.
+      assert.equal(cardStream(checkpoints.ended), undefined, 'the tail outlived its step');
+      assert.equal(cardStream(checkpoints.late), undefined, 'a late fragment showed on a finished step');
+      const finished = runCard(checkpoints.ended).steps.find(step => step.id === 'summarize');
+      assert.deepEqual([finished.outcome, finished.inputTokens, finished.outputTokens], ['done', 3100, 400]);
+      // Nothing of the streamed text is in the saved chat, the posts after the step, or the card's lines.
+      const savedText = JSON.stringify(await chats().load(provider.conversation.id));
+      assert.ok(!savedText.includes(marker) && !savedText.includes('second call') && !savedText.includes('late fragment'), 'stream text was saved with the chat');
+      assert.ok(!JSON.stringify(posted.filter(message => message === last())).includes(marker));
+      const savedStep = (await chats().load(provider.conversation.id)).messages.filter(message => message.role === 'run').pop().run.steps[0];
+      assert.deepEqual([savedStep.inputTokens, savedStep.outputTokens, savedStep.stream], [3100, 400, undefined]);
+    }
+
     // An entry that arrives after the run returned changes nothing.
     let leaked;
     scenario = async (workflow, onUpdate, { onLog }) => {
@@ -643,22 +721,303 @@ async function main() {
     // The card's lines are the log's lines, in the order written.
     const logged = (await store.readLog(final.id)).map(entry => activityLine(entry)).filter(Boolean).map(line => line.text);
     assert.deepEqual(final.activity.map(line => line.text), logged, 'the card is not the log in the order written');
-    assert.match(logged[0], /^Model .* answered$/);
+    assert.match(logged[0], /^Model .* answered \(\d+ in, \d+ out\)$/, "a prompt step logs its tokens (plan 12)");
     assert.equal(fs.readFileSync(path.join(workspace, 'notes', 'summary.md'), 'utf8'), 'A short summary.');
   }
 
+  // ---- Plan 12 over the real StudioRuns: a prompt step's reply streams through studioModel, the engine and
+  // ---- drive to the card; the step's tokens come from the model's own counts; none of the text is kept.
+  {
+    const memento = () => { const values = new Map(); return { get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }; };
+    const context = {
+      subscriptions: [], extensionUri: fileUri(path.resolve(__dirname, '../..')),
+      storageUri: fileUri(path.join(base, 'storage-stream')), globalStorageUri: fileUri(path.join(base, 'global-stream')),
+      globalState: memento(), workspaceState: memento(), extension: { packageJSON: { version: '3.5.0' } }
+    };
+    const studio = registerStudio(context, workspace);
+    const store = await studio.runs();
+    const provider = new StudioChatProvider(context, studio, workspace);
+    const posted = [];
+    provider.resolveWebviewView({ webview: { options: {}, html: '', cspSource: 'csp', asWebviewUri: uri => uri,
+      postMessage: async message => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: () => undefined } });
+    const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+    const card = message => message.messages.filter(item => item.role === 'run').pop()?.run;
+    await provider.receive({ type: 'ready' });
+    lmReplies.push({ reply: 'A plan.', workflow: plan() });
+    await provider.receive({ type: 'send', text: 'Summarize my notes into a file, streaming' });
+    lmReplies.push({ fragments: ['{"summary": "', 'REAL-STREAM <script>alert(1)</script> ', 'text"}'], pauseMs: 300 });
+    answers.input.push('some text to summarize');
+    answers.info.push('Run');
+    answers.warning.push('Approve');
+    posted.length = 0;
+    await provider.receive({ type: 'run' });
+    await settle(300);
+    assert.deepEqual(posted.map(message => message.notice).filter(Boolean), []);
+    const streams = posted.map(message => card(message)?.steps?.find(step => step.id === 'summarize')?.stream).filter(Boolean);
+    assert.ok(streams.length >= 2, `the card showed the stream ${streams.length} times`);
+    assert.ok(streams.some(stream => stream.tail.includes('<script>alert(1)</script>')), 'the markup came through as plain text');
+    const final = card(posted[posted.length - 1]);
+    assert.equal(final.status, 'done');
+    const done = final.steps.find(step => step.id === 'summarize');
+    assert.equal(done.stream, undefined, 'the stream outlived its step');
+    assert.ok(done.inputTokens > 0 && done.outputTokens > 0, 'the prompt step has no tokens');
+    const logged = (await store.readLog(final.id)).filter(entry => entry.type === 'model');
+    assert.deepEqual([done.inputTokens, done.outputTokens], [logged.reduce((sum, entry) => sum + entry.inputTokens, 0), logged.reduce((sum, entry) => sum + entry.outputTokens, 0)]);
+    assert.ok(!fs.readFileSync(path.join(store.folder, final.id, 'log.jsonl'), 'utf8').includes('REAL-STREAM'), 'stream text reached the log');
+    assert.ok(!JSON.stringify(await new ChatStore(path.join(base, 'storage-stream', 'studio', 'chats')).load(provider.conversation.id)).includes('REAL-STREAM'), 'stream text was saved with the chat');
+  }
+
+  // ---- Plan 11: Retry and Skip on the card of a failed run. The same card goes live again, the chat locks
+  // ---- while the run goes on, and the saved chat keeps one run card.
+  {
+    const memento = () => { const values = new Map(); return { get: key => values.get(key), update: async (key, value) => { values.set(key, value); } }; };
+    const context = {
+      subscriptions: [], extensionUri: fileUri(path.resolve(__dirname, '../..')),
+      storageUri: fileUri(path.join(base, 'storage-retry')), globalStorageUri: fileUri(path.join(base, 'global-retry')),
+      globalState: memento(), workspaceState: memento(), extension: { packageJSON: { version: '3.5.0' } }
+    };
+    const studio = registerStudio(context, workspace);
+    const store = await studio.runs();
+    const provider = new StudioChatProvider(context, studio, workspace);
+    const posted = [];
+    provider.resolveWebviewView({ webview: { options: {}, html: '', cspSource: 'csp', asWebviewUri: uri => uri,
+      postMessage: async message => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: () => undefined } });
+    const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
+    const last = () => posted[posted.length - 1];
+    const cards = () => last().messages.filter(item => item.role === 'run');
+    const card = () => cards().pop()?.run;
+    const blocked = path.join(workspace, 'notes', 'chat-blocked.md');
+    const draft = async nodes => {
+      lmReplies.push({ reply: 'A plan.', workflow: plan({ inputs: undefined, types: undefined, prompts: undefined, nodes, edges: nodes.length > 1 ? [{ from: nodes[0].id, to: nodes[1].id }] : [] }) });
+      await provider.receive({ type: 'send', text: 'Write a note' });
+      const proposed = last().messages.filter(item => item.draft).pop();
+      if (proposed.draft.status === 'proposed') { await provider.receive({ type: 'accept', id: proposed.id }); }
+    };
+    const failOnce = async () => {
+      fs.mkdirSync(blocked, { recursive: true });
+      answers.info.push('Run');
+      answers.warning.push('Approve');
+      await provider.receive({ type: 'run' });
+      await settle(150);
+    };
+    const write = { id: 'write', type: 'file.write', title: 'Write', with: { path: 'notes/chat-blocked.md', content: 'hello' } };
+    await provider.receive({ type: 'ready' });
+    await draft([write]);
+
+    // A failed run's card offers Retry and Skip for the step it ended at.
+    await failOnce();
+    assert.equal(card().status, 'failed');
+    assert.deepEqual(card().recovery, { node: 'write', title: 'Write' });
+    assert.equal(last().busy, null);
+    const runId = card().id;
+
+    // Retry: the chat locks, the same card goes live and ends done, and the card offers nothing more.
+    fs.rmSync(blocked, { recursive: true });
+    let seen;
+    answers.warning.push(async () => {
+      seen = { busy: last().busy, status: card().status, recovery: card().recovery, count: cards().length };
+      return 'Approve';
+    });
+    await provider.receive({ type: 'retryRun', id: runId, node: 'write' });
+    await settle(150);
+    assert.deepEqual(seen, { busy: 'running', status: 'waiting', recovery: undefined, count: 1 }, 'the card did not go live again');
+    assert.equal(last().busy, null, 'the chat stayed locked');
+    assert.deepEqual([card().status, card().id, cards().length, card().recovery], ['done', runId, 1, undefined]);
+    assert.deepEqual(card().steps.map(step => [step.id, step.outcome]), [['write', 'done']]);
+    assert.equal(fs.readFileSync(blocked, 'utf8'), 'hello');
+    const kept = (await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.role === 'run');
+    assert.deepEqual([kept.length, kept[0].run.status, kept[0].run.id], [1, 'done', runId], 'the saved chat does not keep one run card');
+    assert.ok((await store.readLog(runId)).some(entry => entry.type === 'retry'));
+
+    // Skip: the failed step is skipped, the run ends done.
+    fs.rmSync(blocked, { force: true });
+    await failOnce();
+    assert.equal(card().status, 'failed');
+    assert.equal(cards().length, 2, 'a second run is a second card');
+    const second = card().id;
+    await provider.receive({ type: 'skipRun', id: second, node: 'write' });
+    await settle(150);
+    assert.deepEqual([card().status, card().id, cards().length], ['done', second, 2]);
+    assert.deepEqual(card().steps.map(step => step.outcome), ['skipped']);
+    assert.equal(fs.statSync(blocked).isDirectory(), true, 'a skipped step ran');
+
+    // Skip is refused when a later step reads the output: the card says so, and the engine refuses a forced click.
+    fs.rmSync(blocked, { recursive: true });
+    const reader = { id: 'echo', type: 'file.write', title: 'Echo', with: { path: 'notes/echo.md', content: '${write.output.path}' } };
+    await draft([write, reader]);
+    await failOnce();
+    assert.match(card().recovery.skipRefused, /^Skip is not possible: Echo uses this step's output\. Retry it, or start a new run\.$/);
+    const refusedId = card().id;
+    const stepsBefore = JSON.stringify(card().steps);
+    assert.ok(card().steps.length >= 2, 'the card has its steps');
+    posted.length = 0;
+    await provider.receive({ type: 'skipRun', id: refusedId, node: 'write' });
+    await settle(100);
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /Skip is not possible: Echo/);
+    assert.deepEqual([card().status, last().busy], ['failed', null]);
+    assert.equal(JSON.stringify(card().steps), stepsBefore, 'a refused Skip changed the card\'s steps');
+    assert.equal((await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.run).pop().run.steps.length, 2, 'a refused Skip changed the saved steps');
+    // A card for another step than the run ended at is refused too.
+    posted.length = 0;
+    await provider.receive({ type: 'retryRun', id: refusedId, node: 'echo' });
+    await settle(60);
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /ended at "write"/);
+    // A card saved as running while VS Code closed: the store says the run failed (interrupted). The card takes the
+    // stored status, is saved so, and offers Retry and Skip.
+    const stale = provider.conversation.messages.filter(item => item.run && item.run.id === refusedId).pop().run;
+    stale.status = 'running';
+    provider.recoveries.delete(refusedId);
+    posted.length = 0;
+    await provider.receive({ type: 'ready' });
+    await settle(100);
+    assert.equal(card().status, 'failed', 'a card left running by a closed window kept its status');
+    assert.equal(card().recovery.node, 'write', 'a card left running by a closed window got no Retry');
+    assert.equal((await new ChatStore(path.join(base, 'storage-retry', 'studio', 'chats')).load(provider.conversation.id)).messages.filter(item => item.run).pop().run.status, 'failed', 'the reconciled status was not saved');
+    // A card that says running for a run the store also says is running (another window) is read once, not on every post.
+    const loads = [];
+    const realLoad = store.load.bind(store);
+    store.load = async id => { loads.push(id); return { ...(await realLoad(id)), status: 'running' }; };
+    const again = provider.conversation.messages.filter(item => item.run && item.run.id === refusedId).pop().run;
+    again.status = 'running';
+    provider.recoveries.delete(refusedId);
+    provider.staleChecked.delete(refusedId);
+    await provider.receive({ type: 'ready' });
+    await settle(200);
+    store.load = realLoad;
+    assert.ok(loads.filter(id => id === refusedId).length <= 2, `a running card was read ${loads.length} times`);
+    again.status = 'failed';
+    // A run that is not in this chat does nothing but say so.
+    posted.length = 0;
+    await provider.receive({ type: 'retryRun', id: 'no-such-run' });
+    assert.match(posted.map(message => message.notice).filter(Boolean).join('|'), /no longer in this chat/);
+    fs.rmSync(blocked, { recursive: true, force: true });
+    asked.length = 0;
+  }
+
+  // ---- Plan 9: the planner picks the right steps and writes checkable criteria.
+  {
+    const { asksForCode, criterionIsVague } = out('chatPlanner.js');
+    const steps = out('registry.js').studioSteps(); // with the code step, as the chat has it
+    const folder = { scripts: ['lint', 'test'], history: [] };
+    const warnings = draft => draft.problems.filter(problem => problem.severity === 'warning');
+    const codePlan = () => plan({ criteria: ['`npm test` passes', 'src/weather/ holds the dashboard component'], nodes: [
+      { id: 'build', type: 'code', title: 'Build the dashboard', with: { task: 'Build a weather dashboard page', paths: ['src/weather/'], checks: ['lint', 'test'] } }
+    ], edges: [] });
+    const docsPlan = () => plan({ criteria: ['The requirements are listed in the report'], nodes: [
+      { id: 'define', type: 'docs.requirements', title: 'Define Requirements', with: { from: 'docs' } }
+    ], edges: [] });
+
+    // Catalog and prompt: a use/avoid pair for every step type; example (a) with a folder, a note without.
+    {
+      const catalog = stepCatalog(steps);
+      assert.equal((catalog.match(/^  use: .+/gm) || []).length, steps.size);
+      assert.equal((catalog.match(/^  avoid: .+/gm) || []).length, steps.size);
+      for (const type of ['prompt', 'docs.requirements', 'requirements.compare', 'file.write', 'gate', 'code']) {
+        assert.ok(steps.has(type) && steps.get(type).planning, `${type} has planning lines`);
+      }
+      assert.match(catalog, /docs\.requirements: .*\n  use: read existing requirement files that carry IDs.*\n  avoid: writing or defining new requirements/);
+      const seen = [];
+      const recorder = { complete: async prompt => { seen.push(prompt); return { text: JSON.stringify({ reply: 'x', workflow: null }), model: 'm' }; } };
+      await draftPlan(recorder, steps, { message: 'hello', history: [], scripts: ['test'] }, never);
+      await draftPlan(recorder, steps, { message: 'hello', history: [] }, never);
+      assert.match(seen[0], /\(a\) "add a weather dashboard page": one or two "code" steps/);
+      assert.doesNotMatch(seen[1], /\(a\) "add a weather dashboard page"/);
+      assert.match(seen[1], /\(a\) Goals that change code need an open folder/);
+      for (const prompt of seen) { for (const letter of ['b', 'c', 'd']) { assert.match(prompt, new RegExp(`\\(${letter}\\) "`)); } }
+      for (const line of seen[0].split('\n').filter(line => /^\([a-d]\) /.test(line))) { assert.ok(line.length < 600, `an example is under 600 characters: ${line.length}`); }
+    }
+
+    // The user's report: a coding goal planned as one docs.requirements step is repaired once with the reason.
+    {
+      const model = scripted([{ reply: 'Define the requirements.', workflow: docsPlan() }, { reply: 'Build it.', workflow: codePlan() }]);
+      const draft = await draftPlan(model, steps, { ...folder, message: 'i need to create a weather dashboard' }, never);
+      assert.equal(model.calls.length, 2);
+      assert.match(model.calls[1].prompt, /The request asks to change code/);
+      assert.equal(draft.reply, 'Build it.');
+      assert.deepEqual(draft.problems, [], 'the repaired plan has no warning');
+    }
+
+    // Still no code step after the repair: shown with the warning, as a warning (Run stays on in the card).
+    {
+      const model = scripted([{ reply: 'A', workflow: docsPlan() }, { reply: 'B', workflow: docsPlan() }]);
+      const draft = await draftPlan(model, steps, { ...folder, message: 'i need to create a weather dashboard' }, never);
+      assert.equal(model.calls.length, 2, 'only one repair turn');
+      assert.equal(draft.reply, 'B');
+      assert.ok(draft.workflow);
+      assert.equal(draft.problems.length, 1);
+      assert.deepEqual(draft.problems[0], { where: 'nodes', severity: 'warning', message: 'The request asks to change code; plan it with code steps (paths and checks).' });
+      // A repair reply that cannot be used leaves the first draft, with its warning.
+      const broken = await draftPlan(scripted([{ reply: 'A', workflow: docsPlan() }, 'sorry']), steps, { ...folder, message: 'create a weather dashboard' }, never);
+      assert.equal(broken.reply, 'A');
+      assert.equal(warnings(broken).length, 1);
+      // A repair reply with a real error (an unknown step type) is worse than a first draft that can run: keep the first.
+      const worse = await draftPlan(scripted([{ reply: 'A', workflow: docsPlan() }, { reply: 'C', workflow: { ...codePlan(), nodes: codePlan().nodes.map(node => ({ ...node, type: 'no.such.step' })) } }]),
+        steps, { ...folder, message: 'create a weather dashboard' }, never);
+      assert.equal(worse.reply, 'A', 'a repair with errors replaced a draft that could run');
+      // The repair call itself fails (a rate limit): the first draft, which could run, is shown, not the error.
+      const failed = await draftPlan(scripted([{ reply: 'A', workflow: docsPlan() }, new Error('Rate limited')]), steps, { ...folder, message: 'create a weather dashboard' }, never);
+      assert.equal(failed.reply, 'A', 'a failed repair call lost the draft that could run');
+      // Stop during the repair still stops.
+      const stop = { cancelled: false };
+      const stopping = { calls: 0, complete: async () => {
+        stopping.calls += 1;
+        if (stopping.calls === 1) { return { text: JSON.stringify({ reply: 'A', workflow: docsPlan() }), model: 'm' }; }
+        stop.cancelled = true;
+        throw new Error('Cancelled');
+      } };
+      await assert.rejects(draftPlan(stopping, steps, { ...folder, message: 'create a weather dashboard' }, stop), /Cancelled/);
+      assert.ok(worse.problems.every(problem => problem.severity === 'warning'));
+    }
+
+    // No false repair: 6 coding and 6 other messages, in both languages; and never without a folder.
+    {
+      const coding = ['i need to create a weather dashboard', 'fix the failing test in src/x', 'Add an endpoint that lists users', 'tạo một trang thời tiết', 'sửa lỗi ở giao diện đăng nhập', 'xây ứng dụng ghi chú'];
+      const other = ['summarise the open issues in docs/', 'analyse requirement changes since v1.2', 'write release notes from the last tag', 'tóm tắt các thay đổi trong tài liệu', 'explain what this plan does', 'phân tích yêu cầu của phiên bản 1.2'];
+      for (const message of coding) { assert.equal(asksForCode(message), true, message); }
+      for (const message of other) { assert.equal(asksForCode(message), false, message); }
+      for (const message of other) {
+        const model = scripted([{ reply: 'Plan.', workflow: docsPlan() }]);
+        const draft = await draftPlan(model, steps, { ...folder, message }, never);
+        assert.equal(model.calls.length, 1, `no repair for "${message}"`);
+        assert.deepEqual(warnings(draft), [], message);
+      }
+      const model = scripted([{ reply: 'Plan.', workflow: docsPlan() }]);
+      const noFolder = await draftPlan(model, steps, { message: 'i need to create a weather dashboard', history: [] }, never);
+      assert.equal(model.calls.length, 1, 'without a folder the coding check never fires');
+      assert.deepEqual(warnings(noFolder), []);
+    }
+
+    // Criteria a person cannot check get the warning; ones they can, do not.
+    {
+      for (const vague of ['Requirements are defined', 'done', 'Data sources are identified.', 'The task is done', 'Everything works', 'It is complete', 'Looks good']) { assert.equal(criterionIsVague(vague), true, vague); }
+      for (const fine of ['`npm test` passes', 'the page shows today\'s temperature', 'src/weather/ holds the dashboard component', 'notes/summary.md exists', 'The report lists every added ID']) { assert.equal(criterionIsVague(fine), false, fine); }
+      const vaguePlan = plan({ criteria: ['Requirements are defined', '`npm test` passes', 'done'] });
+      const model = scripted([{ reply: 'A', workflow: vaguePlan }, { reply: 'B', workflow: vaguePlan }]);
+      const draft = await draftPlan(model, steps, { message: 'Summarize my notes', history: [] }, never);
+      assert.match(model.calls[1].prompt, /criteria \(1\): Criterion 1 cannot be checked/);
+      assert.deepEqual(warnings(draft).map(problem => problem.where), ['criteria (1)', 'criteria (3)']);
+      assert.equal(draft.problems.length, 2, 'warnings only');
+    }
+
+    // Workflow files are unaffected: validateWorkflow and the run/export check give no warnings.
+    {
+      const file = { schema: 'repository-manager/workflow@1', id: 'x', version: '1', ...plan({ criteria: ['done'] }) };
+      assert.deepEqual(validateWorkflow(file, steps), []);
+      assert.deepEqual(planProblems(file, steps), []);
+    }
+  }
 
   // ---- Plan 7: files and folders attached to the chat.
   {
     const { execFileSync } = require('node:child_process');
     const crypto = require('node:crypto');
-    // The prompt without attachments is byte-identical to main's (sha256 of two fixed requests, taken on main).
+    // The prompt without attachments does not change with them (sha256 of two fixed requests; re-taken in plan 9, which changed the base prompt).
     {
       const seen = [];
       const recorder = { complete: async prompt => { seen.push(prompt); return { text: JSON.stringify({ reply: 'x', workflow: null }), model: 'm' }; } };
       await draftPlan(recorder, steps, { message: 'do it', history: [] }, never);
       await draftPlan(recorder, steps, { message: 'again', history: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }], scripts: ['test'], skills: [{ ref: 'r', name: 'n', description: 'd' }] }, never);
-      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), '62e2d943ba6d7dec725d9386e69e8e3d95397a64c33bbcdef8bc7cff8bd7357b');
+      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), '9eb36e04af839884172668181ab6f9ed7d6a06c7492497b2af747e860eda81b0');
       await draftPlan(recorder, steps, { message: 'do it', history: [], attachments: '' }, never);
       assert.equal(seen[2], seen[0], 'empty attachments change nothing');
       await draftPlan(recorder, steps, { message: 'do it', history: [{ role: 'user', text: 'earlier' }], attachments: '=== a.md (full) ===\nHELLO\n' }, never);

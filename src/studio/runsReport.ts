@@ -80,6 +80,13 @@ export interface TimelineNode {
   /** Times this node ran (more than one after Retry). */
   runs: number;
   outcome: NodeOutcome;
+  /** After a Retry by the person: how the step went, in order ("failed", "retried", "done"). */
+  history?: string[];
+  /** A person skipped this step (Skip), as opposed to an edge condition that was not met. */
+  skippedBy?: 'you';
+  /** Tokens of the step's model calls, summed over every call and attempt (plan 12); absent when the log has none. Counted by the model's tokenizer, not billed. */
+  inputTokens?: number;
+  outputTokens?: number;
   /** The verdict of the code step's last review, when it had one. */
   verdict?: string;
   error?: string;
@@ -107,6 +114,9 @@ export interface RunTimeline {
   nodes: TimelineNode[];
   executionMs?: number;
   waitingMs?: number;
+  /** Tokens summed over the nodes that have them (plan 12); absent when no node has any. */
+  inputTokens?: number;
+  outputTokens?: number;
   /** Whether the run had a log at all (older or damaged runs may not). */
   hasLog: boolean;
 }
@@ -119,7 +129,7 @@ const time = (entry: RunLogEntry): number | undefined => {
 /** The run's nodes in the order the log met them, then any it did not, with their times and outcomes. */
 export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: string; type: string; title?: string }> }): RunTimeline {
   const { state, log } = record;
-  const nodes = new Map<string, TimelineNode & { execStart?: number; waitStart?: number; execUnknown?: boolean; waitUnknown?: boolean; execSeen?: boolean; waitSeen?: boolean }>();
+  const nodes = new Map<string, TimelineNode & { earlier?: string[]; execStart?: number; waitStart?: number; execUnknown?: boolean; waitUnknown?: boolean; execSeen?: boolean; waitSeen?: boolean }>();
   const meta = new Map((workflow?.nodes ?? []).map(node => [node.id, node]));
   const get = (id: string) => {
     let node = nodes.get(id);
@@ -179,8 +189,25 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
         node.outcome = node.outcome === 'accepted' ? 'accepted' : 'done';
         if (active === id) { active = undefined; }
         break;
+      case 'model':
+        // Only the counts: the text the model wrote is never logged.
+        if (typeof entry.inputTokens === 'number' && typeof entry.outputTokens === 'number') {
+          node.inputTokens = (node.inputTokens ?? 0) + entry.inputTokens;
+          node.outputTokens = (node.outputTokens ?? 0) + entry.outputTokens;
+        }
+        break;
       case 'skip':
         node.outcome = 'skipped';
+        // The person's Skip (plan 11) takes the failure it skipped over with it.
+        if (entry.by === 'person') { node.skippedBy = 'you'; node.error = undefined; }
+        break;
+      case 'retry':
+        // What the step was when the person retried it, then the retry; what follows is the step's new run.
+        endExecution(node, undefined);
+        endWait(node, undefined);
+        node.earlier = [...(node.earlier ?? []), ['failed', 'interrupted', 'rejected', 'stopped'].includes(node.outcome) ? node.outcome : 'stopped', 'retried'];
+        node.outcome = 'pending'; node.error = undefined; node.recovered = undefined;
+        active = undefined;
         break;
       case 'finish':
         endExecution(node, at);
@@ -225,11 +252,33 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
   const waitingMs = total('waitingMs', 'waitUnknown');
   const list: TimelineNode[] = all.map(node => ({
     node: node.node, title: node.title, type: node.type, executionMs: node.executionMs, waitingMs: node.waitingMs, runs: node.runs,
+    ...(node.inputTokens === undefined ? {} : { inputTokens: node.inputTokens, outputTokens: node.outputTokens }),
     outcome: node.outcome, verdict: node.verdict, error: node.error, recovered: node.recovered, ...resultText(state.nodes[node.node]?.output),
+    ...(node.earlier ? { history: [...node.earlier, node.outcome] } : {}), ...(node.skippedBy ? { skippedBy: node.skippedBy } : {}),
     ...(node.waitingNow ? { waitingNow: true } : {}),
     ...(node.waitUnknown && !node.waitingNow ? { waitingUnknown: true } : {})
   }));
-  return { nodes: list, hasLog: log.length > 0, executionMs, waitingMs };
+  const counted = list.filter(node => node.inputTokens !== undefined);
+  const tokens = counted.length
+    ? { inputTokens: counted.reduce((sum, node) => sum + (node.inputTokens ?? 0), 0), outputTokens: counted.reduce((sum, node) => sum + (node.outputTokens ?? 0), 0) }
+    : {};
+  return { nodes: list, hasLog: log.length > 0, executionMs, waitingMs, ...tokens };
+}
+
+/** The words of the card: what `runTimeline` says about a step, given how the run itself stands. */
+export function stepOutcome(outcome: string, runStatus: string): string {
+  const finished = runStatus === 'done' || runStatus === 'failed' || runStatus === 'stopped';
+  const closing = runStatus === 'done' ? 'done' : runStatus === 'failed' ? 'failed' : 'stopped';
+  switch (outcome) {
+    case 'running': return finished ? closing : 'running';
+    case 'approved': return finished ? 'done' : 'running';
+    case 'waiting': return finished ? closing : 'waiting';
+    case 'done': case 'accepted': return 'done';
+    case 'skipped': return 'skipped';
+    case 'failed': case 'interrupted': return 'failed';
+    case 'stopped': case 'rejected': return 'stopped';
+    default: return 'pending';
+  }
 }
 
 /** The longest an activity line is: a tool's note can be long (a query, a file list). */
@@ -278,6 +327,12 @@ export function activityLine(entry: RunLogEntry): { text: string; ok?: boolean }
     }
     default: return undefined;
   }
+}
+
+/** Tokens as the pages say them: "≈ 3.1k in · 0.4k out" ("≈" because the model's tokenizer counted them, not billing). */
+export function formatTokens(inputTokens: number, outputTokens: number): string {
+  const short = (count: number) => count < 100 ? String(count) : `${(Math.round(count / 100) / 10).toFixed(1)}k`;
+  return `≈ ${short(inputTokens)} in · ${short(outputTokens)} out`;
 }
 
 /** A duration as people read it, or "no data". */

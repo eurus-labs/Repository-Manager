@@ -172,6 +172,23 @@ The Studio opens a workflow in a webview editor:
   either side show on the other.
 - **Run, Dry run, Export, Import.** A dry run executes Read steps only and
   shows what each gate would ask.
+- **A run, live** *(3.15.0, plan 10)*. The editor follows the newest run of
+  this workspace that is running or waiting and has the open file's workflow
+  `id` (a run of another id never shows). It reads the same run log the chat
+  and the Runs view read (`RunStore.onLog`, step states from `runTimeline`).
+  Each step gets a word under its box with a sign (not started, running with
+  its time, waiting for you, done, failed, skipped, stopped), never colour
+  alone; a failed step shows its error in its tooltip and, when selected, in
+  the side panel. A banner above the canvas reads `<title> · Step k of n ·
+  started hh:mm`, with **Stop** while the run is running (not while it waits
+  for an answer in a dialog), **Open in Runs**, and the step's last activity
+  line. Editing stays possible: the run keeps the copy it started with, and
+  when the file's hash differs from the run's the banner says so and lists
+  the steps the file no longer has instead of drawing them. A run that ends
+  stays shown (with **Hide**) until a newer run of the workflow starts. A
+  visually hidden status line changes only when a step starts or ends. The
+  host posts at most every 250 ms (a confirming post follows), and the
+  subscription ends with the panel.
 
 ## AI-assisted authoring
 
@@ -625,6 +642,21 @@ scripted in the tests; a chat with Copilot in VS Code has not been run yet.
   `validateWorkflow` plus two plan rules: at least one criterion, at most 20
   nodes. One repair turn with the problems; a plan still invalid is shown
   with them and Run is off.
+  **Step choice and criteria (plan 9, `docs/plans/plan-9-studio-planner-step-choice.md`).**
+  The catalog gives each step type a `use:` and an `avoid:` line
+  (`StepDefinition.planning`), and the prompt holds four short worked examples
+  (a goal and a plan sketch; without an open folder, example (a) is a note that
+  code steps need one). Two checks run only on chat drafts, never on workflow
+  files, and join the same single repair turn as **warnings**
+  (`Problem.severity: 'warning'`): a coding goal (`asksForCode`: a build or
+  change verb with a software noun, English or Vietnamese) with a folder open
+  and no `code` step; and a criterion nobody can check (an empty phrase such
+  as "requirements are defined", or fewer than 4 words with no command or
+  path in it). A warning that is still there after the repair is listed on the
+  card under "Check before running"; it does not turn Run or Export off. The
+  word test can misfire ("update the release notes file"), which is why it
+  advises and never blocks. Editing the card recomputes problems without the
+  warnings. How much a real weak model improves is unverified until run in VS Code.
 - **Conversation rules** (`src/studio/chatSession.ts`). The first plan is the
   plan. A later plan is a **proposed change** with its diff (nodes added,
   removed, changed, including a changed prompt; criteria added and removed;
@@ -687,7 +719,8 @@ scripted in the tests; a chat with Copilot in VS Code has not been run yet.
   content only when already at the bottom), keeps the focus on Stop and on
   an opened "Activity", and has one status line (`role="status"`) that
   changes only when a step starts or ends. A chat saved before this renders
-  as before.
+  as before. A failed or stopped run's card also offers **Retry <step>**
+  and **Skip <step>** (3.15.0, plan 11; see "Phase 3 as built: the Runs view").
 - **Tests.** `src/test/studioChatSmoke.js` (planner, rules, engine models and
   criteria, the host with a scripted `vscode.lm`, run progress and Stop with
   a scripted `runs.run`), `src/test/studioChatUi.js` (the page in Chromium;
@@ -998,10 +1031,121 @@ people by chat or email, before any usage data; see Risks.)*
   after startup recovery; **Open raw log** opens the state and log as JSON.
   Show Workflow Runs keeps its quick pick and uses the same two actions.
 - The view reads again when it is shown, after its own actions, and on
-  **Refresh**; a run started elsewhere appears on the next of these.
+  **Refresh**. *(3.15.0, plan 10)* While it is shown it also follows the runs'
+  logs (`RunStore.onLog`), whichever of the chat, the editor, Run Workflow…
+  or Resume started them: it is drawn again at most every 250 ms (a
+  confirming redraw follows, drawn only if the page differs), never while it
+  is hidden, and once when it is shown again. A running run has **Stop**,
+  which calls `StudioRuns.stop(runId)`: the same cancel as the notification's
+  Cancel and the chat's Stop, for a run this window is driving (the run is
+  stopped at its next step boundary; the code step's undo is unchanged).
+- **Retry or skip the step a run ended at** *(3.15.0, plan 11,
+  `docs/plans/plan-11-studio-run-retry-skip.md`)*. A failed or stopped run
+  (an interrupted one is a failed run) offers **Retry <step>** and
+  **Skip <step>** in the Runs detail, on the Studio Chat's run card, and
+  **Retry step** on the "… failed" notification (not awaited). They use the
+  workflow the run saved when it started, never the current file: to change
+  a step, edit the file and start a new run. Only the step the run ended at
+  can be retried or skipped: the failed step, or for a stopped run the first
+  step in run order that is not done or skipped. Every step already done
+  keeps its output.
+  - `WorkflowEngine.retry(state, workflow, node?)` sets the step pending,
+    clears the run's error, removes that step's gate or effect answer (so it
+    asks again), keeps a code step's attempts and feedback, sets the run
+    running and logs `{ type: 'retry', node, by: 'person' }`; `continue`
+    goes on as after Resume. `skip` marks the step skipped, logs
+    `{ type: 'skip', node, by: 'person' }` and sets the run running; steps
+    reached only through an edge from it are then skipped by the engine's
+    existing rule. Both also clear `state.interrupted`: a run taken up again
+    is no longer one that was interrupted (its `recovered` log entry stays).
+    Both refuse a `running`, `waiting` or `done` run, and a `node` that is
+    not the step the run ended at (the step the person's button was drawn
+    for), changing neither state nor log. `recoveryOptions(state, workflow)`
+    gives the step and the reason Skip is refused, for the buttons.
+  - **Skip is refused when a later step reads the step's output** (in
+    `with`, `forEach`, or an edge condition): "Skip is not possible: <titles>
+    use this step's output. Retry it, or start a new run." The button is
+    shown disabled with that reason as its title and as a line of text.
+  - `StudioRuns.retry(runId, options)` and `skip` load the run and its saved
+    workflow, call the engine, then drive the run as Resume does (progress
+    notification, Stop, the done handling). A run already being driven in
+    this window is refused. `options.onLog` also receives the `retry` or
+    `skip` entry, and `options.node` is the step the person was shown.
+  - The Runs timeline lists a retried step as "failed, retried, done" and a
+    skip by the person as "Skipped by you", apart from "skipped" for an edge
+    condition that was not met. The completion rate counts a run by its final
+    status, as before.
+  - The chat's card goes live again (the same card, not a second one), the
+    chat locks while the run goes on, and the card's steps come from the
+    run's saved workflow. A Retry or Skip started elsewhere (the notification,
+    the Runs view) does not update a card the chat started earlier: it keeps
+    showing the failure, and its buttons are refused with the reason.
+  - A retried `forEach` step runs all its items again, as a first run
+    would; `file.write` rewrites the same targets, and a code step's review
+    shows its changes again. A step with an effect asks again before it runs.
+  - Not verified until run in VS Code: retrying a real code step after a
+    model failure.
 - Tested by `src/test/studioRunsSmoke.js` (real engine runs, and logs with
-  known times) and `src/test/studioRunsUi.js` (the real provider in Chromium
-  under its Content Security Policy).
+  known times), `src/test/studioRunsLiveSmoke.js` (the live redraw, throttle,
+  hidden view and disposal), `src/test/studioEditorLiveSmoke.js` (the
+  diagram's run state, earlier version, Stop and disposal) and
+  `src/test/studioRunsUi.js` / `src/test/studioEditorUi.js` (the real
+  providers in Chromium under their Content Security Policy). Retry and Skip
+  are tested in `src/test/studioEngineSmoke.js` (engine),
+  `src/test/studioCommandsSmoke.js` (`StudioRuns`, the notification),
+  `src/test/studioChatSmoke.js` (the card) and the two UI tests (screenshots
+  `53-studio-run-failed-actions.png`, `53-studio-run-skip-refused.png`,
+  `54-studio-chat-run-failed-actions.png`, `54-studio-chat-run-skip-refused.png`).
+
+## Phase 3 as built: the model's text and tokens as a run goes (plan 12)
+
+A model call can take a minute. Until now the chat's run card showed nothing
+of it until it ended, and a prompt step reported no tokens.
+
+- **The text is transient.** `RunStore.stream(runId, node, text)` hands each
+  fragment, as it arrives and in order, to the listeners of
+  `RunStore.onStream`. It is never written to `log.jsonl` or `state.json` and
+  never saved with a chat, so the Runs view, the diagram and the timeline
+  (all read from the log) are unchanged by it. An empty fragment means a new
+  call or attempt starts: the prompt step sends one before each attempt, the
+  code step before each router call, and `CopilotRouter` at the start of each
+  repair attempt.
+- **Hooks.** `StudioModel.complete(prompt, signal, model, onText?)` and
+  `LmRouter.call(system, messages, tools, token, onText?)` take an optional
+  listener (a listener that throws never breaks the call); `StepContext.stream`
+  is wired to `RunStore.stream` by the engine and passed on by the prompt step
+  and the code step. The agent's runner passes none and is unchanged.
+  `StudioRuns` forwards the run's fragments as `RunOptions.onStream(node, text)`,
+  as it does `onLog`.
+- **Tokens.** `studioModel().complete` returns `usage` (the input count taken
+  before the call, and one `countTokens` on the reply). The prompt step logs
+  them on its `model` entry, as the code step does. They are counted with the
+  model's own tokenizer through VS Code, not billing, so the pages say "≈". A
+  failed count leaves them out; it never fails the step.
+  `runTimeline` sums each node's `model` entries (all calls and attempts) and
+  the run's total; a log with no counts shows none. The Runs view prints them
+  with the step's facts and in the run's header.
+- **The chat card.** The host keeps the running step's character count and its
+  last 2,000 characters (`LiveRun.stream`) and posts them with the existing
+  250 ms throttle, only for the step that is running. The page shows "Model
+  answering… 1,240 characters" and a **Live output** `<details>`, collapsed
+  by default (its open state survives a redraw), holding the tail as plain
+  text in a `<pre aria-live="off">`: nothing in it is parsed as markup. The
+  tail is dropped when the step ends (or waits, fails, stops) and cleared by a
+  new call. Done steps show "≈ 3.1k in · 0.4k out" (a count under 100 is
+  exact, above it rounded to 0.1k), and the card a "Tokens" line for the run.
+  The counts are saved with the chat's steps; the text is not.
+- **Not done:** streaming in the diagram or the Runs view, the planning reply,
+  and cost.
+- **Not verified until run in VS Code:** the rate at which real Copilot
+  models deliver fragments, and their `countTokens` figures. Tests use scripted
+  models that stream in fragments.
+- Tested by `src/test/studioEngineSmoke.js` (store, prompt step, tokens),
+  `src/test/studioCodeStepSmoke.js` (router and code step),
+  `src/test/studioChatSmoke.js` (throttle, tail, clearing, saved chat, and the
+  whole path over the real `StudioRuns`), `src/test/studioRunsSmoke.js` (sums)
+  and `src/test/studioChatUi.js` (screenshot
+  `55-studio-chat-run-streaming.png`).
 
 ## Phases
 

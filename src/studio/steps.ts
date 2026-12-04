@@ -23,9 +23,12 @@ export interface StudioModel {
   /**
    * One prompt in, the model's text out, and the name of the model that answered. `model` is a
    * `<vendor>:<family>` selector (the node's, the workflow's default, or the run's replacement);
-   * without one, the model chosen in the dashboard answers.
+   * without one, the model chosen in the dashboard answers. `onText` gets each fragment of the reply
+   * as it arrives (plan 12). `usage` is counted by the model's own tokenizer, not billed; absent when
+   * it could not be counted.
    */
-  complete(prompt: string, signal: CancelSignal, model?: string): Promise<{ text: string; model: string }>;
+  complete(prompt: string, signal: CancelSignal, model?: string, onText?: (text: string) => void):
+    Promise<{ text: string; model: string; usage?: { inputTokens: number; outputTokens: number } }>;
   /** The model's `maxInputTokens` for a selector (or the dashboard's model), when known; attached files are fitted to it. */
   inputLimit?(model?: string): Promise<number | undefined>;
 }
@@ -91,6 +94,11 @@ export interface StepContext {
   workflow: Workflow;
   node: WorkflowNode;
   log(event: Record<string, unknown>): void;
+  /**
+   * Shows text the model is writing while it writes it (plan 12): transient, never logged. An empty
+   * string starts a new call or attempt. Absent where nobody listens.
+   */
+  stream?(text: string): void;
 }
 
 export interface StepDefinition extends StepShape {
@@ -98,6 +106,8 @@ export interface StepDefinition extends StepShape {
   effect: Effect;
   /** What the step is for, in one sentence: shown in the palette and given to the planner. */
   description?: string;
+  /** When the planner should choose this step and when not (plan 9): printed in the planner's catalog, not in the palette. */
+  planning?: { use: string; avoid: string };
   /** What a person approves before a step with an effect runs. */
   preview?(input: Record<string, unknown>, context: StepContext): Promise<string>;
   run(input: Record<string, unknown>, context: StepContext): Promise<unknown>;
@@ -142,6 +152,7 @@ const promptStep: StepDefinition = {
   type: 'prompt',
   title: 'Prompt',
   description: `Asks the model to do one task on its input (with.input) following the prompt's instructions; the reply is one JSON object, of the prompt's output type when it names one.`,
+  planning: { use: 'reasoning over, summarising, classifying or drafting text from its input', avoid: 'reading or writing files or changing code: it only returns text; follow it with file.write to save the text' },
   effect: 'read',
   usesModel: true,
   required: ['input'],
@@ -166,8 +177,9 @@ const promptStep: StepDefinition = {
     let ask = prompt;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (context.signal.cancelled) { throw new StepError('Cancelled'); }
-      const { text: reply, model } = await context.model.complete(ask, context.signal, context.modelSelector);
-      context.log({ type: 'model', node: context.node.id, model, attempt });
+      context.stream?.('');
+      const { text: reply, model, usage } = await context.model.complete(ask, context.signal, context.modelSelector, context.stream);
+      context.log({ type: 'model', node: context.node.id, model, attempt, ...(usage ?? {}) });
       if (reply.length > MAX_REPLY_CHARS) { throw new StepError('The model\'s reply is longer than a prompt step accepts.'); }
       const parsed = parseModelJson(reply);
       const problems = !parsed ? ['The reply is not one JSON object.'] : schema ? checkValue(parsed, schema) : [];
@@ -220,6 +232,7 @@ const docsRequirements: StepDefinition = {
   type: 'docs.requirements',
   title: 'Read requirements',
   description: `Reads the requirements (RST or Markdown with requirement IDs) in a folder (with.from); with.ref reads them at a Git revision of that folder's repository.`,
+  planning: { use: 'read existing requirement files that carry IDs (RST or Markdown)', avoid: 'writing or defining new requirements; use a prompt step and file.write, or a code step' },
   effect: 'read',
   required: ['from'],
   optional: ['ref'],
@@ -270,6 +283,7 @@ const requirementsCompare: StepDefinition = {
   type: 'requirements.compare',
   title: 'Compare requirements',
   description: `Compares two outputs of Read requirements (with.old, with.new) by requirement ID: added, removed and changed requirements.`,
+  planning: { use: 'comparing two outputs of docs.requirements (two revisions, or two folders) by requirement ID', avoid: 'anything that does not have two sets of requirements to compare' },
   effect: 'read',
   required: ['old', 'new'],
   async run(input) {
@@ -316,6 +330,7 @@ const fileWrite: StepDefinition = {
   type: 'file.write',
   title: 'Write a file',
   description: `Writes with.content to a workspace file (with.path); with.format is text (default), json or markdown-json, with.title a heading for markdown-json. Asks before writing.`,
+  planning: { use: 'saving text or JSON that the plan produced (a report, notes, a summary) to one workspace file', avoid: 'changing source code or editing a file in place; use a code step' },
   effect: 'write',
   required: ['path', 'content'],
   optional: ['format', 'title'],
@@ -345,6 +360,7 @@ const gate: StepDefinition = {
   type: 'gate',
   title: 'Ask a person',
   description: `Stops and shows with.show to a person with with.title; the run goes on only when they continue.`,
+  planning: { use: 'only where a person must look at something midway before the plan goes on', avoid: 'approving writes; the engine already asks before every write' },
   effect: 'read',
   required: ['title'],
   optional: ['show'],

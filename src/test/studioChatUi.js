@@ -227,7 +227,7 @@ async function main() {
     await page.locator('.card[data-card="current"] .problems').waitFor({ state: 'detached' });
 
     // A change that also drops the write step: shown as a diff, the plan untouched until Accept.
-    const dropped = plan(); dropped.nodes = [dropped.nodes[0]]; dropped.edges = []; dropped.criteria = ['A summary exists'];
+    const dropped = plan(); dropped.nodes = [dropped.nodes[0]]; dropped.edges = []; dropped.criteria = ['A summary is shown'];
     replies.push({ reply: 'Shorter now.', workflow: dropped });
     await page.fill('#message', 'Make the summary shorter');
     await page.click('#send');
@@ -325,6 +325,29 @@ async function main() {
       assert.equal(await modePage.locator('[data-skills="fix"] .chip .chip-warning').count(), warned ? 1 : 0, `${mode}: the warning sign only where the scripts will not run`);
     }
 
+    // Plan 9: a coding goal still planned without a code step after the one repair is shown with
+    // "Check before running"; the warnings are advice, so Run stays on.
+    const advice = await open({ height: 760 });
+    const docsOnly = plan();
+    docsOnly.criteria = ['Requirements are defined', 'Data sources are identified'];
+    docsOnly.nodes = [{ id: 'define', type: 'docs.requirements', title: 'Define Requirements', with: { from: 'docs' } }];
+    docsOnly.edges = []; docsOnly.prompts = {}; docsOnly.types = {};
+    const promptsBefore = prompts.length;
+    replies.push({ reply: 'Define the requirements first.', workflow: docsOnly }, { reply: 'Still the same plan.', workflow: docsOnly });
+    await advice.fill('#message', 'i need to create a weather dashboard');
+    await advice.press('#message', 'Enter');
+    const adviceCard = advice.locator('.card[data-card="current"]');
+    await adviceCard.waitFor();
+    assert.equal(prompts.length - promptsBefore, 2, 'one repair turn');
+    assert.match(prompts[prompts.length - 1].text, /The request asks to change code/);
+    assert.equal(await adviceCard.locator('[data-testid="warnings"] summary').textContent(), 'Check before running');
+    assert.equal(await adviceCard.locator('[data-testid="warnings"] li').count(), 3, 'the missing code step and two criteria');
+    assert.match(await adviceCard.locator('[data-testid="warnings"]').textContent(), /plan it with code steps/);
+    assert.equal(await adviceCard.locator('.problems').count(), 0, 'no error: nothing says "cannot run"');
+    assert.equal(await adviceCard.locator('button:has-text("Run")').isDisabled(), false, 'warnings leave Run on');
+    assert.equal(await adviceCard.locator('button:has-text("Export…")').isDisabled(), false);
+    await snap(advice, '53-studio-chat-plan-warning');
+
     // A plan with no step that uses a model has no "Steps use" at all.
     const plain = await open({ height: 600 });
     const plainPlan = plan(); plainPlan.nodes = [plainPlan.nodes[1]]; plainPlan.edges = []; plainPlan.prompts = {};
@@ -344,6 +367,7 @@ async function main() {
         onUpdate({ ...state });
         control.emit = (entry, secondsAgo = 0) => options.onLog({ at: new Date(Date.now() - secondsAgo * 1000).toISOString(), ...entry });
         control.signal = options.signal;
+        control.stream = (node, text) => options.onStream(node, text);
         while (!control.released && !options.signal.cancelled) await new Promise(resolve => setTimeout(resolve, 20));
         const stopped = options.signal.cancelled;
         control.emit(stopped ? { type: 'finish', status: 'stopped', reason: 'Cancelled' } : { type: 'finish', status: 'done' });
@@ -388,7 +412,7 @@ async function main() {
       await running.locator('.run-step[data-step="fix"] .activity.recent li').nth(4).waitFor();
       assert.deepEqual((await words(running)).map(item => item.slice(0, 2)), [['summarize', 'done'], ['write', 'done'], ['fix', 'running']]);
       const stepWords = (await words(running)).map(item => item[2]);
-      assert.deepEqual(stepWords.slice(0, 2), ['Done · 10 s', 'Done · 1 s']);
+      assert.deepEqual(stepWords.slice(0, 2), ['Done · 10 s · ≈ 0.9k in · 40 out', 'Done · 1 s'], 'a done step says its tokens (plan 12)');
       assert.match(stepWords[2], /^Running · 1:\d\d$/);
       // The running step's last 5 lines, in order; "Activity (N)" holds all of them, collapsed.
       const recent = await running.locator('.run-step[data-step="fix"] .activity.recent li').allTextContents();
@@ -476,6 +500,123 @@ async function main() {
       assert.equal((await words(light))[2][2], 'Stopped');
       assert.equal(await light.textContent('#send'), 'Send');
       assert.equal(await light.isDisabled('#message'), false);
+    }
+
+    // Plan 12: the running step shows "Model answering… N characters" and a collapsed "Live output" with the
+    // latest text as plain text; done steps show their tokens, the run its total.
+    {
+      const { scripted, control } = progress();
+      const streaming = await open({ runs: scripted, height: 640 });
+      await startRun(streaming);
+      while (!control.emit) await new Promise(resolve => setTimeout(resolve, 20));
+      control.emit({ type: 'node', node: 'summarize', step: 'prompt' }, 40);
+      control.emit({ type: 'model', node: 'summarize', model: 'gpt-4o', inputTokens: 3100, outputTokens: 400 }, 39);
+      control.emit({ type: 'done', node: 'summarize' }, 30);
+      control.emit({ type: 'node', node: 'write', step: 'file.write' }, 29);
+      control.emit({ type: 'done', node: 'write' }, 28);
+      control.emit({ type: 'node', node: 'fix', step: 'code' }, 20);
+      control.emit({ type: 'tool', node: 'fix', ok: true, name: 'read_file', note: 'src/parser.ts:1-80' }, 10);
+      control.stream('fix', '');
+      const head = '{"tool": {"name": "edit_file", "input": {"path": "src/parser.ts", "oldText": "<script>alert(1)</script>", "newText": "';
+      control.stream('fix', head);
+      control.stream('fix', 'x'.repeat(1240 - head.length));
+      await streaming.locator('.live-line').waitFor();
+      assert.equal(await streaming.textContent('.live-line'), 'Model answering… 1,240 characters');
+      assert.equal(await streaming.textContent('.live-output summary'), 'Live output');
+      assert.equal(await streaming.locator('.live-output').evaluate(node => node.open), false, 'Live output starts collapsed');
+      assert.equal(await streaming.locator('.live-text').getAttribute('aria-live'), 'off');
+      // Only the running step has it.
+      assert.equal(await streaming.locator('.run-step[data-step="fix"] .live-output').count(), 1);
+      assert.equal(await streaming.locator('.live-output').count(), 1);
+      // Done steps carry their tokens; the run its total.
+      assert.equal(await streaming.textContent('.run-step[data-step="summarize"] .step-tokens'), '≈ 3.1k in · 0.4k out');
+      assert.equal(await streaming.locator('.run-step[data-step="fix"] .step-tokens').count(), 0);
+      assert.equal(await streaming.textContent('[data-run-tokens]'), 'Tokens ≈ 3.1k in · 0.4k out');
+      // Opening it shows the tail as plain text: the markup is text, nothing in it runs or is parsed.
+      await streaming.locator('.live-output summary').click();
+      assert.ok((await streaming.textContent('.live-text')).includes('"oldText": "<script>alert(1)</script>"'), 'the text is not shown as it is');
+      assert.equal(await streaming.locator('.live-text script, .live-text *').count(), 0, 'the live text was parsed as markup');
+      // More text: the count follows, and the block stays open.
+      control.stream('fix', 'y'.repeat(60));
+      await streaming.locator('.live-line:has-text("1,300 characters")').waitFor();
+      assert.equal(await streaming.locator('.live-output').evaluate(node => node.open), true, 'Live output closed itself');
+      assert.ok((await streaming.textContent('.live-text')).endsWith('y'.repeat(60)));
+      await streaming.evaluate(() => { const thread = document.getElementById('thread'); thread.scrollTop = thread.scrollHeight; });
+      await snap(streaming, '55-studio-chat-run-streaming');
+      // A new call starts over; when the step ends, the live line and the text are gone.
+      control.stream('fix', '');
+      await streaming.locator('.live-output').waitFor({ state: 'detached' });
+      control.stream('fix', 'second call');
+      await streaming.locator('.live-line:has-text("11 characters")').waitFor();
+      control.emit({ type: 'done', node: 'fix' });
+      await streaming.locator('.live-output').waitFor({ state: 'detached' });
+      assert.equal(await streaming.locator('.live-line').count(), 0);
+      control.released = true;
+      await streaming.locator('.card.run[data-run="done"]').waitFor();
+      assert.equal(await streaming.locator('.live-output').count(), 0);
+    }
+
+    // Plan 11: the card of a failed run offers Retry and Skip for the step it ended at. The run is scripted:
+    // it fails at its last step; `runs()` gives the saved state and workflow the card reads its buttons from.
+    for (const reading of [false, true]) {
+      const control = { calls: [], hold: true };
+      let savedFlow;
+      let finalState;
+      const at = seconds => new Date(Date.now() - seconds * 1000).toISOString();
+      const failing = { ...runs,
+        run: async (workflow, _hash, onUpdate, options) => {
+          savedFlow = reading ? { ...workflow, nodes: [...workflow.nodes, { id: 'report', type: 'file.write', title: 'Report', with: { path: 'notes/report.md', content: '${fix.output.summary}' } }], edges: [...workflow.edges, { from: 'fix', to: 'report' }] } : workflow;
+          const state = { id: 'run-failed', status: 'running', nodes: {}, approvals: {}, criteria: workflow.criteria };
+          onUpdate({ ...state });
+          for (const [seconds, entry] of [[40, { type: 'node', node: 'summarize' }], [30, { type: 'done', node: 'summarize' }], [29, { type: 'node', node: 'write' }], [28, { type: 'done', node: 'write' }],
+            [20, { type: 'node', node: 'fix' }], [2, { type: 'finish', status: 'failed', node: 'fix', error: 'The model did not answer.' }]]) { options.onLog({ at: at(seconds), ...entry }); }
+          finalState = { ...state, status: 'failed', error: 'fix: The model did not answer.', nodes: { summarize: { status: 'done' }, write: { status: 'done' }, fix: { status: 'failed', error: 'The model did not answer.' }, ...(reading ? { report: { status: 'pending' } } : {}) } };
+          onUpdate(finalState);
+          return finalState;
+        },
+        runs: async () => ({ load: async () => finalState, loadWorkflow: async () => savedFlow, readLog: async () => [] }),
+        retry: async (id, options) => {
+          control.calls.push(['retry', id, options.node]);
+          options.onLog({ at: at(0), type: 'retry', node: 'fix', by: 'person' });
+          const again = { ...finalState, status: 'running', error: undefined, nodes: { ...finalState.nodes, fix: { status: 'pending' } } };
+          options.onUpdate(again);
+          options.onLog({ at: at(0), type: 'node', node: 'fix' });
+          while (control.hold) { await new Promise(resolve => setTimeout(resolve, 20)); }
+          finalState = { ...again, status: 'done', nodes: { summarize: { status: 'done' }, write: { status: 'done' }, fix: { status: 'done' } } };
+          options.onUpdate(finalState);
+          return finalState;
+        },
+        skip: async (id, options) => { control.calls.push(['skip', id, options.node]); return finalState; }
+      };
+      const failedPage = await open({ runs: failing, height: 640 });
+      await startRun(failedPage);
+      await failedPage.locator('.card.run[data-run="failed"] .run-actions').waitFor();
+      assert.deepEqual(await failedPage.locator('.run-actions button').allTextContents(), ['Retry Fix the parser', 'Skip Fix the parser']);
+      assert.equal(await failedPage.isDisabled('.run-actions button[data-action="retryRun"]'), false);
+      const skipButton = failedPage.locator('.run-actions button[data-action="skipRun"]');
+      assert.equal(await skipButton.isDisabled(), reading);
+      if (reading) {
+        assert.equal(await skipButton.getAttribute('title'), 'Skip is not possible: Report uses this step\'s output. Retry it, or start a new run.');
+        assert.match(await failedPage.textContent('[data-skip-refused]'), /^Skip is not possible: Report uses this step's output\./);
+      } else {
+        assert.equal(await failedPage.locator('[data-skip-refused]').count(), 0);
+      }
+      await failedPage.evaluate(() => { const thread = document.getElementById('thread'); thread.scrollTop = thread.scrollHeight; });
+      await snap(failedPage, reading ? '54-studio-chat-run-skip-refused' : '54-studio-chat-run-failed-actions');
+      assert.equal(await failedPage.textContent('#send'), 'Send');
+      if (reading) { continue; }
+      // Retry: the same card goes live again and the chat locks; the buttons are gone while it runs.
+      await failedPage.click('.run-actions button[data-action="retryRun"]');
+      await failedPage.locator('.card.run[data-run="running"]').waitFor();
+      assert.equal(await failedPage.locator('.run-actions').count(), 0, 'Retry and Skip stayed on a running card');
+      assert.equal(await failedPage.textContent('#send'), 'Stop');
+      assert.equal(await failedPage.locator('.card.run').count(), 1, 'a second run card was added');
+      assert.deepEqual(control.calls, [['retry', 'run-failed', 'fix']]);
+      control.hold = false;
+      await failedPage.locator('.card.run[data-run="done"]').waitFor();
+      assert.equal(await failedPage.locator('.run-actions').count(), 0);
+      assert.equal(await failedPage.locator('.card.run').count(), 1);
+      assert.equal(await failedPage.textContent('#send'), 'Send');
     }
 
     // Plan 7: files and folders attached to the chat. A Git work tree, so a Git-ignored file can be flagged.

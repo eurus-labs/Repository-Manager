@@ -57,6 +57,8 @@ code { font-family: var(--vscode-editor-font-family, monospace); font-size: 0.92
 .diff { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; margin: 6px 0 0; }
 .problems { margin-top: 8px; color: var(--vscode-errorForeground); }
 .problems ul { padding-left: 18px; margin: 4px 0; }
+.warnings { margin-top: 8px; color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.warnings ul { padding-left: 18px; margin: 4px 0; }
 .default-model { display: block; margin: 0 0 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .default-model-note { display: block; margin-top: 2px; }
 .default-model select:disabled { opacity: 1; color: var(--vscode-descriptionForeground); cursor: default; }
@@ -103,6 +105,14 @@ select, input[type=text] {
 .run-step.failed .step-word, .run-step.failed .sign { color: var(--vscode-errorForeground); }
 .run-step.pending .step-title, .run-step.skipped .step-title { font-weight: normal; color: var(--vscode-descriptionForeground); }
 .step-error { flex-basis: 100%; padding-left: 1.6em; font-size: 12px; }
+.flex-full { flex-basis: 100%; }
+.live-stream { padding-left: 1.6em; }
+.live-line { margin: 2px 0; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.live-output { font-size: 12px; }
+.live-output summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
+.live-output summary:focus-visible, .live-text:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.live-text { margin: 4px 0 0; padding: 4px 6px; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace); background: var(--vscode-textCodeBlock-background, transparent); border-radius: 3px; }
+.run-tokens { margin: 4px 0 0; font-size: 12px; }
 .activity { list-style: none; margin: 2px 0 0; padding: 0 0 0 1.6em; font-size: 12px; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family, monospace); }
 .activity.recent { flex-basis: 100%; }
 .activity li { overflow-wrap: anywhere; line-height: 1.4; }

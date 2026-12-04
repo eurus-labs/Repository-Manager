@@ -154,7 +154,8 @@ async function converse(context: StepContext, system: string, input: string, wor
     if (token.isCancellationRequested) { throw new StepError('Cancelled'); }
     const out = calls >= CODE_TOOL_CALLS;
     if (out) { messages.push({ role: 'user', content: 'The tool budget is used up. Reply with your final JSON now.' }); }
-    const response = await router.call(system, messages, out ? [] : workspace.tools(), token);
+    context.stream?.('');
+    const response = await router.call(system, messages, out ? [] : workspace.tools(), token, context.stream);
     context.log({ type: 'model', node: context.node.id, model: response.modelId, ...response.usage });
     const use = response.content.find((block): block is Extract<ContentBlock, { type: 'tool_use' }> => block.type === 'tool_use');
     if (response.stopReason === 'end_turn' || !use) {
@@ -268,6 +269,7 @@ export const codeStep: StepDefinition = {
   type: 'code',
   title: 'Change code',
   description: 'Changes code in this repository with the agent\'s tools: does with.task, only in with.paths (files, or folders ending with "/"), then runs with.checks (names of the repository\'s package.json scripts, such as lint and test). Works on the branch the repository is on; with.branch creates that new branch first, only when the person asks for one. A person reviews the diff and the checks, and may Retry.',
+  planning: { use: 'any goal that creates or changes source files in the open repository: features, fixes, UI, config', avoid: 'reading or summarising only' },
   effect: 'write',
   usesModel: true,
   single: true,

@@ -14,8 +14,8 @@ import { acceptDraft, addDraft, addRun, addUserMessage, ChatError, currentCard, 
 import { ChatMessage, ChatRun, ChatRunActivity, ChatRunStep, ChatStore, Conversation, newMessage } from './chatStore';
 import { acceptEntry, Attachment, attachedLine, PreparedItem, prepareAttachments } from './chatAttachments';
 import { gitIgnored, insideMaps } from './folderMap';
-import { RunLogEntry, RunState } from './engine';
-import { activityLine, runTimeline } from './runsReport';
+import { RecoveryOptions, recoveryOptions, RunLogEntry, RunState } from './engine';
+import { activityLine, runTimeline, stepOutcome } from './runsReport';
 import { CancelSignal, StepDefinition, StudioModel } from './steps';
 import { studioSteps } from './registry';
 import { ChosenModelRefused, dashboardSelector, listModels, ModelChoice, onModelsChanged, studioModel } from './studioModels';
@@ -33,6 +33,8 @@ import * as os from 'os';
 export const CHAT_VIEW = 'repositoryManager.studio.chat';
 const CURRENT_KEY = 'repositoryManager.studio.currentChat';
 const WORKFLOW_FOLDER = path.join('.repository-manager', 'workflows');
+/** The most of a step's streaming reply the page gets: its tail, as plain text (plan 12). */
+const STREAM_TAIL_CHARS = 2000;
 /** The page is sent at most this often while a run writes its log (a trailing post follows). */
 const POST_INTERVAL_MS = 250;
 /** Activity lines kept on the card while the run goes, and in the saved chat. */
@@ -51,28 +53,17 @@ interface LiveRun {
   /** When each step last started, for the page's clock. */
   since: Map<string, string>;
   signature: string;
-}
-
-/** The words of the card: what `runTimeline` says about a step, given how the run itself stands. */
-function stepOutcome(outcome: string, runStatus: string): string {
-  const finished = runStatus === 'done' || runStatus === 'failed' || runStatus === 'stopped';
-  const closing = runStatus === 'done' ? 'done' : runStatus === 'failed' ? 'failed' : 'stopped';
-  switch (outcome) {
-    case 'running': return finished ? closing : 'running';
-    case 'approved': return finished ? 'done' : 'running';
-    case 'waiting': return finished ? closing : 'waiting';
-    case 'done': case 'accepted': return 'done';
-    case 'skipped': return 'skipped';
-    case 'failed': case 'interrupted': return 'failed';
-    case 'stopped': case 'rejected': return 'stopped';
-    default: return 'pending';
-  }
+  /**
+   * What the running step's model call has written so far (plan 12): transient, only for the page. Never
+   * saved with the chat, never logged; dropped when the step ends or a new call starts.
+   */
+  stream?: { node: string; chars: number; tail: string };
 }
 
 type Incoming =
   | { type: 'ready' } | { type: 'send'; text: string } | { type: 'cancel' }
   | { type: 'setModel'; selector: string } | { type: 'accept'; id: string } | { type: 'discard'; id: string }
-  | { type: 'edit'; operation: EditOperation } | { type: 'run' } | { type: 'save' } | { type: 'openDiagram' }
+  | { type: 'edit'; operation: EditOperation } | { type: 'run' } | { type: 'retryRun'; id: string; node?: string } | { type: 'skipRun'; id: string; node?: string } | { type: 'save' } | { type: 'openDiagram' }
   | { type: 'addSkill'; id: string } | { type: 'refreshModels' } | { type: 'export' }
   | { type: 'attach'; uris: string[] } | { type: 'pickAttachments' } | { type: 'detach'; path: string } | { type: 'openMap'; path: string };
 
@@ -91,6 +82,11 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
   /** How each chip went at the last send, by conversation and path. */
   private readonly outcomes = new Map<string, Map<string, PreparedItem>>();
   private live?: LiveRun;
+  /** What a failed or stopped run's card offers (plan 11), read from the run's saved state and workflow; dropped when the run goes on. */
+  private readonly recoveries = new Map<string, RecoveryOptions>();
+  private readonly recoveryAsked = new Set<string>();
+  /** Cards saved as running or waiting that were read from the store once and found as they say: not read again. */
+  private readonly staleChecked = new Set<string>();
   private lastPost = 0;
   private postTimer?: ReturnType<typeof setTimeout>;
   private readonly store: ChatStore;
@@ -267,6 +263,8 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
           return;
         }
         case 'run': return await this.run();
+        case 'retryRun': return await this.recover('retry', message.id, message.node);
+        case 'skipRun': return await this.recover('skip', message.id, message.node);
         case 'save': await this.save(); return;
         case 'export': await this.exportPlan(); return;
         case 'addSkill': await this.addSkill(message.id); return;
@@ -452,12 +450,49 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
     this.cancelled = false;
     this.post();
     const live: LiveRun = { plan, entries: [], activity: [], since: new Map(), signature: '' };
+    await this.follow(conversation, live, (update, onLog, signal, onStream) => this.runs!.run(plan, workflowHash(serializeWorkflow(plan)), update, { onLog, signal, onStream }),
+      final => { if (!final) { this.say('The run did not start.'); } });
+  }
+
+  /**
+   * Retry or Skip on the card of a failed or stopped run (plan 11): the same card goes live again, the
+   * chat locks while the run goes on, and the steps are those of the workflow the run started with.
+   */
+  private async recover(kind: 'retry' | 'skip', id: string, node: string | undefined): Promise<void> {
+    if (this.busy) { return; }
+    if (!this.runs || !this.root) { this.say('Open a folder to retry or skip a step: it reads and writes files there.'); return; }
+    const conversation = await this.ensureConversation();
+    const run = conversation.messages.find(message => message.run?.id === id)?.run;
+    if (!run) { this.say('That run is no longer in this chat.'); return; }
+    // Locked before anything is read: a second click finds the chat busy.
+    this.busy = 'running';
+    this.cancelled = false;
+    this.post();
+    let live: LiveRun;
+    try {
+      const store = await this.runs.runs();
+      const [plan, entries] = await Promise.all([store.loadWorkflow(id), store.readLog(id)]);
+      live = { run, plan, entries, activity: [...(run.activity ?? [])], since: new Map(), signature: '' };
+      for (const entry of entries) { if (entry.type === 'node' && typeof entry.node === 'string') { live.since.set(entry.node, entry.at); } }
+    } catch (error) {
+      this.busy = undefined;
+      this.say(`That run's record could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    this.recoveries.delete(id);
+    await this.follow(conversation, live, (update, onLog, signal, onStream) => this.runs![kind](id, { node, onUpdate: update, onLog, signal, onStream }), () => undefined);
+  }
+
+  /** Drives a run the chat shows live: `start` runs it, calling `update` and `onLog` as it goes. */
+  private async follow(conversation: Conversation, live: LiveRun, start: (update: (state: RunState) => void, onLog: (entry: RunLogEntry) => void, signal: CancelSignal, onStream: (node: string, text: string) => void) => Promise<RunState | undefined>, ended: (final: RunState | undefined) => void): Promise<void> {
+    const plan = live.plan;
     this.live = live;
     // ChatStore writes one conversation's saves in the order asked, so the last one written is the last asked for.
     const queueSave = () => { void this.saveConversation().catch(() => undefined); };
     const persist = () => {
       if (!live.run) { return; }
-      live.run.steps = live.steps?.map(step => ({ ...step }));
+      // A run taken up again keeps the steps it had until it has new ones.
+      if (live.steps) { live.run.steps = live.steps.map(step => ({ ...step })); }
       live.run.activity = live.activity.slice(-SAVED_ACTIVITY);
       queueSave();
     };
@@ -488,15 +523,24 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       if (this.refreshSteps(live)) { persist(); }
       this.postSoon();
     };
+    // The model's text as it arrives: a new call (empty text) clears; the page gets the count and the tail, throttled.
+    const onStream = (node: string, text: string) => {
+      if (this.live !== live) { return; }
+      const current = live.stream?.node === node ? live.stream : { node, chars: 0, tail: '' };
+      live.stream = text ? { node, chars: current.chars + text.length, tail: (current.tail + text).slice(-STREAM_TAIL_CHARS) } : { node, chars: 0, tail: '' };
+      this.postSoon();
+    };
     const stopped = () => this.cancelled;
     try {
-      const final = await this.runs.run(plan, workflowHash(serializeWorkflow(plan)), update, { onLog, signal: { get cancelled() { return stopped(); } } });
-      if (!final) { this.say('The run did not start.'); }
+      ended(await start(update, onLog, { get cancelled() { return stopped(); } }, onStream));
+    } catch (error) {
+      this.notice = error instanceof Error ? error.message : String(error);
     } finally {
+      if (live.run) { this.recoveries.delete(live.run.id); }
       this.live = undefined;
       this.busy = undefined;
       this.cancelled = false;
-      if (live.run) { live.run.steps = live.steps?.map(step => ({ ...step })); live.run.activity = live.activity.slice(-SAVED_ACTIVITY); }
+      if (live.run) { if (live.steps) { live.run.steps = live.steps.map(step => ({ ...step })); } live.run.activity = live.activity.slice(-SAVED_ACTIVITY); }
       await this.saveConversation();
       this.post();
     }
@@ -518,9 +562,13 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       const title = live.plan.nodes.find(candidate => candidate.id === id)?.title;
       return {
         id, ...(title ? { title } : {}), outcome: stepOutcome(node?.outcome ?? 'pending', status),
-        ...(node?.executionMs === undefined ? {} : { executionMs: node.executionMs }), ...(node?.error ? { error: node.error } : {})
+        ...(node?.executionMs === undefined ? {} : { executionMs: node.executionMs }), ...(node?.error ? { error: node.error } : {}),
+        ...(node?.inputTokens === undefined ? {} : { inputTokens: node.inputTokens, outputTokens: node.outputTokens })
       };
     });
+    // A step that has ended shows no stream: it is gone with the step. (One not started yet keeps it: its first fragments can come before its `node` line is read.)
+    const streaming = live.stream && live.steps.find(step => step.id === live.stream!.node);
+    if (streaming && !['pending', 'running'].includes(streaming.outcome)) { live.stream = undefined; }
     const signature = live.steps.map(step => `${step.id}:${step.outcome}`).join('|');
     const changed = signature !== live.signature;
     live.signature = signature;
@@ -678,8 +726,22 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
   /** The run as the page gets it: the one in progress with its live steps, lines and start times. */
   private runView(run: ChatRun): unknown {
     const live = this.live;
-    if (!live || live.run !== run || !live.steps) { return run; }
-    return { ...run, steps: live.steps.map(step => ({ ...step, ...(step.outcome === 'running' && live.since.has(step.id) ? { since: live.since.get(step.id) } : {}) })), activity: live.activity };
+    if (!live || live.run !== run) {
+      const found = this.recoveries.get(run.id);
+      return found && found.unavailable === undefined && (run.status === 'failed' || run.status === 'stopped') && !this.busy
+        ? { ...run, recovery: { node: found.node, title: found.title, ...(found.skipRefused ? { skipRefused: found.skipRefused } : {}) } } : run;
+    }
+    if (!live.steps) { return run; }
+    const stream = live.stream;
+    return {
+      ...run,
+      steps: live.steps.map(step => ({
+        ...step, ...(step.outcome === 'running' && live.since.has(step.id) ? { since: live.since.get(step.id) } : {}),
+        // Only the running step's stream goes to the page: its count and its tail, as plain text.
+        ...(step.outcome === 'running' && stream?.node === step.id && stream.chars > 0 ? { stream: { chars: stream.chars, tail: stream.tail } } : {})
+      })),
+      activity: live.activity
+    };
   }
 
   /** What is known of a skill's script files: from loading it, else from its listing. */
@@ -705,6 +767,40 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
         this.scriptFiles.set(ref, { ...files, at: Date.now() });
         this.post();
       }, () => undefined).finally(() => this.scriptFilesAsked.delete(ref));
+    }
+  }
+
+  /** Reads what each failed or stopped run on the page offers (plan 11); posts again when it is known. */
+  private refreshRecoveries(conversation: Conversation): void {
+    if (!this.runs?.runs) { return; }
+    for (const message of conversation.messages) {
+      const run = message.run;
+      // A card saved as running or waiting with no run going on here (VS Code closed mid-run) is read from the store too:
+      // the run may have been marked failed (interrupted) since.
+      const stale = (run?.status === 'running' || run?.status === 'waiting') && this.live?.run !== run && !this.staleChecked.has(run.id);
+      if (!run || (run.status !== 'failed' && run.status !== 'stopped' && !stale) || this.recoveries.has(run.id) || this.recoveryAsked.has(run.id) || this.live?.run === run) { continue; }
+      this.recoveryAsked.add(run.id);
+      void (async () => {
+        try {
+          const store = await this.runs!.runs();
+          const [state, workflow] = await Promise.all([store.load(run.id), store.loadWorkflow(run.id)]);
+          if (stale) {
+            this.staleChecked.add(run.id);
+            if (state.status === run.status || this.live?.run === run) { return; }
+            run.status = state.status;
+            if (state.error) { run.error = state.error; }
+            await this.saveConversation().catch(() => undefined);
+            if (state.status !== 'failed' && state.status !== 'stopped') { return; }
+          }
+          this.recoveries.set(run.id, recoveryOptions(state, workflow));
+        } catch {
+          // An older run, or one whose record is gone: no buttons.
+          this.recoveries.set(run.id, { unavailable: 'This run\'s record cannot be read.' });
+        } finally {
+          this.recoveryAsked.delete(run.id);
+          this.post();
+        }
+      })();
     }
   }
 
@@ -739,6 +835,7 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       }
     }
     this.refreshScriptFiles([...onCode]);
+    this.refreshRecoveries(conversation);
     const notice = this.notice;
     this.notice = '';
     void this.view.webview.postMessage({

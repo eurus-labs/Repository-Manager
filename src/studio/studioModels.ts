@@ -106,7 +106,7 @@ export function studioModel(context: vscode.ExtensionContext): StudioModel {
     async inputLimit(selector) {
       try { return (await pickModel(context, selector)).maxInputTokens || undefined; } catch { return undefined; }
     },
-    async complete(prompt, signal, selector) {
+    async complete(prompt, signal, selector, onText) {
       const api = vscode as LmApi;
       if (!api.LanguageModelChatMessage) { throw new Error('The Studio needs VS Code\'s language model API (VS Code 1.104 or newer).'); }
       // A model VS Code keeps for itself refuses. One the person named is reported and not replaced; with
@@ -115,10 +115,12 @@ export function studioModel(context: vscode.ExtensionContext): StudioModel {
       for (;;) {
         const model = await pickModel(context, selector, refused);
         try {
-          return await ask(model, prompt, signal);
+          return await ask(model, prompt, signal, onText);
         } catch (error) {
           if (!isCoreOnlyError(error)) { throw error; }
           refused.add(model.id);
+          // The next model starts over: a view clears what the refused one showed.
+          onText?.('');
           await markUnusable(context.globalState, vscodeVersion(), model.id);
           if (selector) { throw new ChosenModelRefused(selector, model.name || model.family || model.id); }
         }
@@ -127,9 +129,11 @@ export function studioModel(context: vscode.ExtensionContext): StudioModel {
   };
 }
 
-async function ask(model: LmModel, prompt: string, signal: CancelSignal): Promise<{ text: string; model: string }> {
+async function ask(model: LmModel, prompt: string, signal: CancelSignal, onText?: (text: string) => void):
+  Promise<{ text: string; model: string; usage?: { inputTokens: number; outputTokens: number } }> {
   const api = vscode as LmApi;
-  if (await model.countTokens(prompt) > model.maxInputTokens - 1024) {
+  const inputTokens = await model.countTokens(prompt);
+  if (inputTokens > model.maxInputTokens - 1024) {
     throw new Error(`What would be sent does not fit ${model.name}. Choose a model with a larger context window, or send less.`);
   }
   const source = new vscode.CancellationTokenSource();
@@ -141,8 +145,13 @@ async function ask(model: LmModel, prompt: string, signal: CancelSignal): Promis
       if (source.token.isCancellationRequested) { throw new Error('Cancelled'); }
       text += fragment;
       if (text.length > MAX_REPLY_CHARS) { throw new Error('The model\'s reply is longer than expected. Try again, or choose another model.'); }
+      // A view's listener never breaks the call it watches.
+      try { onText?.(fragment); } catch { /* ignored */ }
     }
-    return { text, model: model.name || model.id };
+    // Counted with the model's own tokenizer, not billed; a count that fails leaves the tokens out, never the answer.
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
+    try { usage = { inputTokens, outputTokens: await model.countTokens(text) }; } catch { /* no count */ }
+    return { text, model: model.name || model.id, ...(usage ? { usage } : {}) };
   } finally {
     clearInterval(timer);
     source.dispose();
