@@ -202,6 +202,25 @@ export class RunStore {
     return { dispose: () => { this.logListeners.delete(listener); } };
   }
 
+  private readonly streamListeners = new Set<(runId: string, node: string, text: string) => void>();
+
+  /**
+   * Hands a fragment of the text a model is writing for a step to the listeners of `onStream`, now and
+   * in the order given. It is transient: never written to the log or the state (plan 12). An empty
+   * fragment means a new call or attempt starts, so the listener clears what it showed.
+   */
+  stream(runId: string, node: string, text: string): void {
+    for (const listener of [...this.streamListeners]) {
+      try { listener(runId, node, text); } catch (error) { console.error('[RepositoryManager] Studio stream listener:', error); }
+    }
+  }
+
+  /** Listens to the text of every run's model calls as it arrives, until disposed. */
+  onStream(listener: (runId: string, node: string, text: string) => void): { dispose(): void } {
+    this.streamListeners.add(listener);
+    return { dispose: () => { this.streamListeners.delete(listener); } };
+  }
+
   async readLog(id: string): Promise<RunLogEntry[]> {
     const text = await fs.readFile(path.join(this.dir(id), 'log.jsonl'), 'utf8').catch(() => '');
     return text.split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line) as RunLogEntry]; } catch { return []; } });
@@ -530,7 +549,8 @@ export class WorkflowEngine {
       run: { id: state.id, data: state.data, criteria: state.criteria ?? [] },
       feedback: state.feedback?.[node.id],
       journalFile: journalFile(this.options.store, state.id, node.id),
-      log: event => { void this.options.store.log(state.id, event); }
+      log: event => { void this.options.store.log(state.id, event); },
+      stream: text => { this.options.store.stream(state.id, node.id, text); }
     };
   }
 

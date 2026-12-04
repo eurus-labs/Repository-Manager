@@ -3,7 +3,7 @@
  * one run's timeline, rendered whole by the host. No `vscode` here, so tests render it directly.
  */
 import { RecoveryOptions, RunState } from './engine';
-import { formatDuration, matchesFilter, RunRecord, RunsFilter, RunTimeline, summarizeRuns, TimelineNode } from './runsReport';
+import { formatDuration, formatTokens, matchesFilter, RunRecord, RunsFilter, RunTimeline, summarizeRuns, TimelineNode } from './runsReport';
 
 /** At most this many runs are listed; the summary counts every run it was given. */
 export const RUNS_LISTED = 100;
@@ -69,6 +69,7 @@ function nodeHtml(node: TimelineNode, runId: string): string {
     ...(ran ? [`executing: ${formatDuration(node.executionMs)}`] : []),
     // Shown only for a node that waited (or waits now): one that never asked a person has no wait.
     ...(node.waitingNow ? ['waiting for you now'] : node.waitingMs !== undefined || node.waitingUnknown ? [`waiting for you: ${formatDuration(node.waitingMs)}`] : []),
+    ...(node.inputTokens !== undefined ? [formatTokens(node.inputTokens, node.outputTokens ?? 0)] : []),
     ...(node.verdict ? [`verification: ${VERDICTS[node.verdict] ?? node.verdict}`] : []),
     ...(node.skippedBy && ran ? ['Skipped by you'] : [])
   ];
@@ -88,7 +89,7 @@ function detailHtml(model: RunsPageModel): string {
   const recover = actions && actions.unavailable === undefined && (state.status === 'failed' || state.status === 'stopped') ? actions : undefined;
   return `<section class="detail" aria-label="Run">
     <h2>${escape(state.workflow.title)} <span class="muted">${escape(state.workflow.version)}</span></h2>
-    <p><span class="status status-${escape(statusLabel(state))}">${escape(statusLabel(state))}</span> · started ${escape(state.startedAt.replace('T', ' ').slice(0, 19))} UTC · executing ${formatDuration(timeline.executionMs)} · waiting for you ${timeline.nodes.some(node => node.waitingNow) ? 'now (no total yet)' : formatDuration(timeline.waitingMs)}</p>
+    <p><span class="status status-${escape(statusLabel(state))}">${escape(statusLabel(state))}</span> · started ${escape(state.startedAt.replace('T', ' ').slice(0, 19))} UTC · executing ${formatDuration(timeline.executionMs)} · waiting for you ${timeline.nodes.some(node => node.waitingNow) ? 'now (no total yet)' : formatDuration(timeline.waitingMs)}${timeline.inputTokens !== undefined ? ` · ${formatTokens(timeline.inputTokens, timeline.outputTokens ?? 0)}` : ''}</p>
     ${state.error ? `<p class="error">${escape(state.error)}</p>` : ''}
     ${timeline.hasLog ? '' : '<p class="muted">This run has no log: times and retries are not known.</p>'}
     <div class="actions">

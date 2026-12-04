@@ -84,6 +84,9 @@ export interface TimelineNode {
   history?: string[];
   /** A person skipped this step (Skip), as opposed to an edge condition that was not met. */
   skippedBy?: 'you';
+  /** Tokens of the step's model calls, summed over every call and attempt (plan 12); absent when the log has none. Counted by the model's tokenizer, not billed. */
+  inputTokens?: number;
+  outputTokens?: number;
   /** The verdict of the code step's last review, when it had one. */
   verdict?: string;
   error?: string;
@@ -111,6 +114,9 @@ export interface RunTimeline {
   nodes: TimelineNode[];
   executionMs?: number;
   waitingMs?: number;
+  /** Tokens summed over the nodes that have them (plan 12); absent when no node has any. */
+  inputTokens?: number;
+  outputTokens?: number;
   /** Whether the run had a log at all (older or damaged runs may not). */
   hasLog: boolean;
 }
@@ -183,6 +189,13 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
         node.outcome = node.outcome === 'accepted' ? 'accepted' : 'done';
         if (active === id) { active = undefined; }
         break;
+      case 'model':
+        // Only the counts: the text the model wrote is never logged.
+        if (typeof entry.inputTokens === 'number' && typeof entry.outputTokens === 'number') {
+          node.inputTokens = (node.inputTokens ?? 0) + entry.inputTokens;
+          node.outputTokens = (node.outputTokens ?? 0) + entry.outputTokens;
+        }
+        break;
       case 'skip':
         node.outcome = 'skipped';
         // The person's Skip (plan 11) takes the failure it skipped over with it.
@@ -239,12 +252,17 @@ export function runTimeline(record: RunRecord, workflow?: { nodes: Array<{ id: s
   const waitingMs = total('waitingMs', 'waitUnknown');
   const list: TimelineNode[] = all.map(node => ({
     node: node.node, title: node.title, type: node.type, executionMs: node.executionMs, waitingMs: node.waitingMs, runs: node.runs,
+    ...(node.inputTokens === undefined ? {} : { inputTokens: node.inputTokens, outputTokens: node.outputTokens }),
     outcome: node.outcome, verdict: node.verdict, error: node.error, recovered: node.recovered, ...resultText(state.nodes[node.node]?.output),
     ...(node.earlier ? { history: [...node.earlier, node.outcome] } : {}), ...(node.skippedBy ? { skippedBy: node.skippedBy } : {}),
     ...(node.waitingNow ? { waitingNow: true } : {}),
     ...(node.waitUnknown && !node.waitingNow ? { waitingUnknown: true } : {})
   }));
-  return { nodes: list, hasLog: log.length > 0, executionMs, waitingMs };
+  const counted = list.filter(node => node.inputTokens !== undefined);
+  const tokens = counted.length
+    ? { inputTokens: counted.reduce((sum, node) => sum + (node.inputTokens ?? 0), 0), outputTokens: counted.reduce((sum, node) => sum + (node.outputTokens ?? 0), 0) }
+    : {};
+  return { nodes: list, hasLog: log.length > 0, executionMs, waitingMs, ...tokens };
 }
 
 /** The words of the card: what `runTimeline` says about a step, given how the run itself stands. */
@@ -309,6 +327,12 @@ export function activityLine(entry: RunLogEntry): { text: string; ok?: boolean }
     }
     default: return undefined;
   }
+}
+
+/** Tokens as the pages say them: "≈ 3.1k in · 0.4k out" ("≈" because the model's tokenizer counted them, not billing). */
+export function formatTokens(inputTokens: number, outputTokens: number): string {
+  const short = (count: number) => count < 100 ? String(count) : `${(Math.round(count / 100) / 10).toFixed(1)}k`;
+  return `≈ ${short(inputTokens)} in · ${short(outputTokens)} out`;
 }
 
 /** A duration as people read it, or "no data". */

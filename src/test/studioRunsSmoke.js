@@ -221,6 +221,42 @@ async function main() {
       assert.doesNotMatch(page('done', { a: { status: 'done' }, b: { status: 'skipped' } }, [failedLog[0], failedLog[1], { at: at(3), type: 'skip', node: 'b' }], undefined), /Skipped by you/);
     }
 
+    // Plan 12: tokens summed per node (over every call and attempt) and per run; old logs show none.
+    {
+      const { formatTokens } = out('runsReport.js');
+      const two = { nodes: [{ id: 'a', type: 'prompt', title: 'Ask' }, { id: 'b', type: 'code', title: 'Code' }, { id: 'c', type: 'gate', title: 'Gate' }] };
+      const log = [
+        { at: at(0), type: 'start' },
+        { at: at(1), type: 'node', node: 'a' },
+        { at: at(2), type: 'model', node: 'a', model: 'm', attempt: 0, inputTokens: 1200, outputTokens: 100 },
+        { at: at(3), type: 'model', node: 'a', model: 'm', attempt: 1, inputTokens: 1300, outputTokens: 50 },
+        { at: at(4), type: 'done', node: 'a' },
+        { at: at(5), type: 'node', node: 'b' },
+        { at: at(6), type: 'model', node: 'b', model: 'm', inputTokens: 600, outputTokens: 250 },
+        { at: at(7), type: 'model', node: 'b', model: 'm' },
+        { at: at(8), type: 'done', node: 'b' },
+        { at: at(9), type: 'finish', status: 'done' }
+      ];
+      const record = { state: state('tok', 'done'), log };
+      const timeline = runTimeline(record, two);
+      const byNode = id => timeline.nodes.find(node => node.node === id);
+      assert.deepEqual([byNode('a').inputTokens, byNode('a').outputTokens], [2500, 150]);
+      assert.deepEqual([byNode('b').inputTokens, byNode('b').outputTokens], [600, 250], 'an entry without counts changed the sum');
+      assert.deepEqual([byNode('c').inputTokens, byNode('c').outputTokens], [undefined, undefined]);
+      assert.deepEqual([timeline.inputTokens, timeline.outputTokens], [3100, 400]);
+      // A log without any counts (an old run) shows none, not zero.
+      const old = runTimeline({ state: state('old', 'done'), log: log.filter(entry => entry.type !== 'model') }, two);
+      assert.deepEqual([old.inputTokens, old.outputTokens, old.nodes.map(node => node.inputTokens)], [undefined, undefined, [undefined, undefined, undefined]]);
+      assert.equal(formatTokens(3100, 400), '≈ 3.1k in · 0.4k out');
+      assert.equal(formatTokens(850, 0), '≈ 0.9k in · 0 out');
+      assert.equal(formatTokens(99, 100), '≈ 99 in · 0.1k out');
+      const html = renderRunsPage({ records: [record], filter: {}, nonce: 'n', cspSource: 'c', selected: { record, timeline } });
+      assert.match(html, /≈ 2\.5k in · 0\.2k out/, 'the step\'s tokens are not on the page');
+      assert.match(html, /≈ 3\.1k in · 0\.4k out/, 'the run\'s tokens are not on the page');
+      const oldHtml = renderRunsPage({ records: [{ state: state('old', 'done'), log: [] }], filter: {}, nonce: 'n', cspSource: 'c', selected: { record: { state: state('old', 'done'), log: [] }, timeline: old } });
+      assert.doesNotMatch(oldHtml, /≈/);
+    }
+
     console.log('Studio runs smoke passed');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

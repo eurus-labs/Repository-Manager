@@ -33,6 +33,8 @@ import * as os from 'os';
 export const CHAT_VIEW = 'repositoryManager.studio.chat';
 const CURRENT_KEY = 'repositoryManager.studio.currentChat';
 const WORKFLOW_FOLDER = path.join('.repository-manager', 'workflows');
+/** The most of a step's streaming reply the page gets: its tail, as plain text (plan 12). */
+const STREAM_TAIL_CHARS = 2000;
 /** The page is sent at most this often while a run writes its log (a trailing post follows). */
 const POST_INTERVAL_MS = 250;
 /** Activity lines kept on the card while the run goes, and in the saved chat. */
@@ -51,6 +53,11 @@ interface LiveRun {
   /** When each step last started, for the page's clock. */
   since: Map<string, string>;
   signature: string;
+  /**
+   * What the running step's model call has written so far (plan 12): transient, only for the page. Never
+   * saved with the chat, never logged; dropped when the step ends or a new call starts.
+   */
+  stream?: { node: string; chars: number; tail: string };
 }
 
 type Incoming =
@@ -443,7 +450,7 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
     this.cancelled = false;
     this.post();
     const live: LiveRun = { plan, entries: [], activity: [], since: new Map(), signature: '' };
-    await this.follow(conversation, live, (update, onLog, signal) => this.runs!.run(plan, workflowHash(serializeWorkflow(plan)), update, { onLog, signal }),
+    await this.follow(conversation, live, (update, onLog, signal, onStream) => this.runs!.run(plan, workflowHash(serializeWorkflow(plan)), update, { onLog, signal, onStream }),
       final => { if (!final) { this.say('The run did not start.'); } });
   }
 
@@ -473,11 +480,11 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       return;
     }
     this.recoveries.delete(id);
-    await this.follow(conversation, live, (update, onLog, signal) => this.runs![kind](id, { node, onUpdate: update, onLog, signal }), () => undefined);
+    await this.follow(conversation, live, (update, onLog, signal, onStream) => this.runs![kind](id, { node, onUpdate: update, onLog, signal, onStream }), () => undefined);
   }
 
   /** Drives a run the chat shows live: `start` runs it, calling `update` and `onLog` as it goes. */
-  private async follow(conversation: Conversation, live: LiveRun, start: (update: (state: RunState) => void, onLog: (entry: RunLogEntry) => void, signal: CancelSignal) => Promise<RunState | undefined>, ended: (final: RunState | undefined) => void): Promise<void> {
+  private async follow(conversation: Conversation, live: LiveRun, start: (update: (state: RunState) => void, onLog: (entry: RunLogEntry) => void, signal: CancelSignal, onStream: (node: string, text: string) => void) => Promise<RunState | undefined>, ended: (final: RunState | undefined) => void): Promise<void> {
     const plan = live.plan;
     this.live = live;
     // ChatStore writes one conversation's saves in the order asked, so the last one written is the last asked for.
@@ -516,9 +523,16 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       if (this.refreshSteps(live)) { persist(); }
       this.postSoon();
     };
+    // The model's text as it arrives: a new call (empty text) clears; the page gets the count and the tail, throttled.
+    const onStream = (node: string, text: string) => {
+      if (this.live !== live) { return; }
+      const current = live.stream?.node === node ? live.stream : { node, chars: 0, tail: '' };
+      live.stream = text ? { node, chars: current.chars + text.length, tail: (current.tail + text).slice(-STREAM_TAIL_CHARS) } : { node, chars: 0, tail: '' };
+      this.postSoon();
+    };
     const stopped = () => this.cancelled;
     try {
-      ended(await start(update, onLog, { get cancelled() { return stopped(); } }));
+      ended(await start(update, onLog, { get cancelled() { return stopped(); } }, onStream));
     } catch (error) {
       this.notice = error instanceof Error ? error.message : String(error);
     } finally {
@@ -548,9 +562,13 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
       const title = live.plan.nodes.find(candidate => candidate.id === id)?.title;
       return {
         id, ...(title ? { title } : {}), outcome: stepOutcome(node?.outcome ?? 'pending', status),
-        ...(node?.executionMs === undefined ? {} : { executionMs: node.executionMs }), ...(node?.error ? { error: node.error } : {})
+        ...(node?.executionMs === undefined ? {} : { executionMs: node.executionMs }), ...(node?.error ? { error: node.error } : {}),
+        ...(node?.inputTokens === undefined ? {} : { inputTokens: node.inputTokens, outputTokens: node.outputTokens })
       };
     });
+    // A step that has ended shows no stream: it is gone with the step. (One not started yet keeps it: its first fragments can come before its `node` line is read.)
+    const streaming = live.stream && live.steps.find(step => step.id === live.stream!.node);
+    if (streaming && !['pending', 'running'].includes(streaming.outcome)) { live.stream = undefined; }
     const signature = live.steps.map(step => `${step.id}:${step.outcome}`).join('|');
     const changed = signature !== live.signature;
     live.signature = signature;
@@ -714,7 +732,16 @@ export class StudioChatProvider implements vscode.WebviewViewProvider {
         ? { ...run, recovery: { node: found.node, title: found.title, ...(found.skipRefused ? { skipRefused: found.skipRefused } : {}) } } : run;
     }
     if (!live.steps) { return run; }
-    return { ...run, steps: live.steps.map(step => ({ ...step, ...(step.outcome === 'running' && live.since.has(step.id) ? { since: live.since.get(step.id) } : {}) })), activity: live.activity };
+    const stream = live.stream;
+    return {
+      ...run,
+      steps: live.steps.map(step => ({
+        ...step, ...(step.outcome === 'running' && live.since.has(step.id) ? { since: live.since.get(step.id) } : {}),
+        // Only the running step's stream goes to the page: its count and its tail, as plain text.
+        ...(step.outcome === 'running' && stream?.node === step.id && stream.chars > 0 ? { stream: { chars: stream.chars, tail: stream.tail } } : {})
+      })),
+      activity: live.activity
+    };
   }
 
   /** What is known of a skill's script files: from loading it, else from its listing. */

@@ -41,7 +41,11 @@ export interface CancelToken {
 }
 
 export interface LmRouter {
-  call(system: string, messages: AgentMessage[], tools: ToolSpec[], token: CancelToken): Promise<RouterResponse>;
+  /**
+   * `onText` (optional) gets each fragment of the reply as it arrives, and `''` when a repair attempt
+   * starts, so a view can clear. The agent passes none.
+   */
+  call(system: string, messages: AgentMessage[], tools: ToolSpec[], token: CancelToken, onText?: (text: string) => void): Promise<RouterResponse>;
 }
 
 /** The part of vscode.LanguageModelChat used here, so tests pass a scripted model. */
@@ -79,11 +83,17 @@ function render(block: ContentBlock): string {
   return JSON.stringify({ toolResult: block.is_error ? { error: block.content } : { content: block.content } });
 }
 
+/** A view's listener never breaks the call it watches. */
+function notify(onText: ((text: string) => void) | undefined, text: string): void {
+  if (!onText) { return; }
+  try { onText(text); } catch { /* a listener that throws changes nothing */ }
+}
+
 export class CopilotRouter implements LmRouter {
   private counter = 0;
   constructor(private readonly api: CopilotApi) {}
 
-  async call(system: string, messages: AgentMessage[], tools: ToolSpec[], token: CancelToken): Promise<RouterResponse> {
+  async call(system: string, messages: AgentMessage[], tools: ToolSpec[], token: CancelToken, onText?: (text: string) => void): Promise<RouterResponse> {
     const model = await this.api.selectModel();
     const texts: Array<{ role: 'user' | 'assistant'; text: string }> = [{ role: 'user', text: `${system}\n\n${toolProtocol(tools)}` }];
     for (const message of messages) {
@@ -101,9 +111,12 @@ export class CopilotRouter implements LmRouter {
       inputTokens += size;
       const response = await model.sendRequest(texts.map(toMessage), {}, token);
       let reply = '';
+      // A repair attempt starts over: the view clears what the first reply showed.
+      if (attempt > 0) { notify(onText, ''); }
       for await (const part of response.text) {
         if (token.isCancellationRequested) { throw new Error('Cancelled'); }
         reply += part;
+        notify(onText, part);
         if (reply.length > MAX_REPLY_CHARS) { throw new Error('The model reply exceeds the size limit.'); }
       }
       outputTokens += await model.countTokens(reply);

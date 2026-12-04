@@ -23,9 +23,12 @@ export interface StudioModel {
   /**
    * One prompt in, the model's text out, and the name of the model that answered. `model` is a
    * `<vendor>:<family>` selector (the node's, the workflow's default, or the run's replacement);
-   * without one, the model chosen in the dashboard answers.
+   * without one, the model chosen in the dashboard answers. `onText` gets each fragment of the reply
+   * as it arrives (plan 12). `usage` is counted by the model's own tokenizer, not billed; absent when
+   * it could not be counted.
    */
-  complete(prompt: string, signal: CancelSignal, model?: string): Promise<{ text: string; model: string }>;
+  complete(prompt: string, signal: CancelSignal, model?: string, onText?: (text: string) => void):
+    Promise<{ text: string; model: string; usage?: { inputTokens: number; outputTokens: number } }>;
   /** The model's `maxInputTokens` for a selector (or the dashboard's model), when known; attached files are fitted to it. */
   inputLimit?(model?: string): Promise<number | undefined>;
 }
@@ -91,6 +94,11 @@ export interface StepContext {
   workflow: Workflow;
   node: WorkflowNode;
   log(event: Record<string, unknown>): void;
+  /**
+   * Shows text the model is writing while it writes it (plan 12): transient, never logged. An empty
+   * string starts a new call or attempt. Absent where nobody listens.
+   */
+  stream?(text: string): void;
 }
 
 export interface StepDefinition extends StepShape {
@@ -169,8 +177,9 @@ const promptStep: StepDefinition = {
     let ask = prompt;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (context.signal.cancelled) { throw new StepError('Cancelled'); }
-      const { text: reply, model } = await context.model.complete(ask, context.signal, context.modelSelector);
-      context.log({ type: 'model', node: context.node.id, model, attempt });
+      context.stream?.('');
+      const { text: reply, model, usage } = await context.model.complete(ask, context.signal, context.modelSelector, context.stream);
+      context.log({ type: 'model', node: context.node.id, model, attempt, ...(usage ?? {}) });
       if (reply.length > MAX_REPLY_CHARS) { throw new StepError('The model\'s reply is longer than a prompt step accepts.'); }
       const parsed = parseModelJson(reply);
       const problems = !parsed ? ['The reply is not one JSON object.'] : schema ? checkValue(parsed, schema) : [];

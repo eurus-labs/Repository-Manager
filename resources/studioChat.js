@@ -18,6 +18,8 @@
   let state = null;
   // Which "Activity (N)" lists the reader opened, by run id: a re-render keeps them open.
   const openActivity = new Set();
+  // Which "Live output" blocks the reader opened, by run id and step: a re-render keeps them open.
+  const openLive = new Set();
   let ticker = null;
 
   const el = (tag, attributes = {}, ...children) => {
@@ -54,6 +56,27 @@
     if (!Number.isFinite(started)) return '';
     const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  /** "≈ 3.1k in · 0.4k out": counted by the model's tokenizer, not billed, so it says ≈. */
+  function tokenWords(input, output) {
+    const short = count => count < 100 ? String(count) : `${(Math.round(count / 100) / 10).toFixed(1)}k`;
+    return `≈ ${short(input)} in · ${short(output)} out`;
+  }
+
+  /** "Model answering… 1,240 characters", and the tail of what it wrote, collapsed, as plain text. */
+  function liveOutput(run, step) {
+    const stream = step.stream;
+    if (!stream) return null;
+    const key = `${run.id}/${step.id}`;
+    const tail = el('pre', { class: 'live-text', 'aria-live': 'off', tabindex: '0', 'aria-label': `Latest text from ${step.title || step.id}` }, stream.tail);
+    const details = el('details', { class: 'live-output', 'data-key': `live-${key}`, open: openLive.has(key),
+      ontoggle: event => { if (event.target.open) openLive.add(key); else openLive.delete(key); } },
+      el('summary', {}, 'Live output'), tail);
+    // An open block follows the end of the text, as a terminal does.
+    if (openLive.has(key)) requestAnimationFrame(() => { tail.scrollTop = tail.scrollHeight; });
+    return el('div', { class: 'live-stream flex-full' },
+      el('p', { class: 'live-line', 'data-chars': stream.chars }, `Model answering… ${stream.chars.toLocaleString('en-US')} characters`), details);
   }
 
   const modelName = selector => (state.models.find(model => model.selector === selector) || {}).name;
@@ -211,8 +234,10 @@
         el('span', { class: 'step-title' }, step.title || step.id),
         el('span', { class: 'step-word' }, word,
           step.outcome === 'running' && step.since ? [' · ', el('span', { class: 'tick', 'data-since': step.since }, elapsed(step.since))] : null,
-          step.outcome === 'done' && typeof step.executionMs === 'number' && step.executionMs >= 1000 ? ` · ${Math.round(step.executionMs / 1000)} s` : null),
+          step.outcome === 'done' && typeof step.executionMs === 'number' && step.executionMs >= 1000 ? ` · ${Math.round(step.executionMs / 1000)} s` : null,
+          step.outcome !== 'running' && typeof step.inputTokens === 'number' ? [' · ', el('span', { class: 'step-tokens', title: 'Counted with the model\'s own tokenizer, not from billing' }, tokenWords(step.inputTokens, step.outputTokens || 0))] : null),
         step.error && step.outcome === 'failed' ? el('span', { class: 'error-text step-error' }, step.error) : null,
+        step.outcome === 'running' ? liveOutput(run, step) : null,
         lines.length ? el('ul', { class: 'activity recent', 'aria-label': `What ${step.title || step.id} is doing`, 'aria-live': 'off' },
           lines.map(line => el('li', { class: line.ok === false ? 'bad' : '' }, line.text))) : null);
     }));
@@ -222,7 +247,13 @@
           el('summary', {}, `Activity (${activity.length})`),
           el('ul', { class: 'activity', 'aria-live': 'off' }, activity.map(line => el('li', { class: line.ok === false ? 'bad' : '' }, line.text))))
       : null;
-    return [list, more];
+    // The run's total over the steps that have counts.
+    const counted = steps.filter(step => typeof step.inputTokens === 'number');
+    const total = counted.length
+      ? el('p', { class: 'run-tokens muted', 'data-run-tokens': '', title: 'Counted with the model\'s own tokenizer, not from billing' },
+          `Tokens ${tokenWords(counted.reduce((sum, step) => sum + step.inputTokens, 0), counted.reduce((sum, step) => sum + (step.outputTokens || 0), 0))}`)
+      : null;
+    return [list, total, more];
   }
 
   function runCard(message) {

@@ -417,6 +417,61 @@ async function main() {
       assert.equal(state.status, 'done');
     }
 
+    // ---- Plan 12: the model's text streams to listeners, never into the log; tokens are logged.
+    {
+      const streamStore = new RunStore(path.join(base, 'stream-runs'));
+      const flow = workflow({
+        prompts: { p: { instructions: 'Say it.' } },
+        nodes: [{ id: 'ask', type: 'prompt', prompt: 'p', with: { input: 'x' } }]
+      });
+      const calls = [];
+      const streaming = { complete: async (prompt, signal, selector, onText) => {
+        calls.push(typeof onText);
+        onText?.('{"a":');
+        onText?.('1}');
+        return { text: '{"a":1}', model: 'Scripted', usage: { inputTokens: 120, outputTokens: 7 } };
+      } };
+      const runner = new WorkflowEngine({ root: base, steps, store: streamStore, model: streaming });
+      let begun = await runner.start(flow, 'hash', {});
+      const seen = [];
+      const other = [];
+      const listener = streamStore.onStream((runId, node, text) => { (runId === begun.id ? seen : other).push([node, text]); });
+      begun = await runner.continue(flow, begun, never);
+      assert.equal(begun.status, 'done', begun.error);
+      assert.deepEqual(begun.nodes.ask.output, { a: 1 });
+      assert.deepEqual(calls, ['function'], 'the prompt step gave the model no onText');
+      // A new call clears first (an empty fragment), then the fragments come in order.
+      assert.deepEqual(seen, [['ask', ''], ['ask', '{"a":'], ['ask', '1}']]);
+      assert.deepEqual(other, []);
+      const log = await streamStore.readLog(begun.id);
+      const modelEntry = log.find(entry => entry.type === 'model');
+      assert.equal(modelEntry.inputTokens, 120);
+      assert.equal(modelEntry.outputTokens, 7);
+      const raw = fs.readFileSync(path.join(base, 'stream-runs', begun.id, 'log.jsonl'), 'utf8');
+      assert.ok(!raw.includes('{"a":') && !raw.includes('late'), 'stream text reached log.jsonl');
+      assert.deepEqual(log.map(entry => entry.type), ['start', 'node', 'model', 'done', 'finish'], 'streaming changed the log');
+      // A listener stops after dispose().
+      listener.dispose();
+      streamStore.stream(begun.id, 'ask', 'late');
+      assert.equal(seen.length, 3);
+      // A listener that throws does not stop the others or the call.
+      const sound = [];
+      const bad = streamStore.onStream(() => { throw new Error('bad listener'); });
+      const good = streamStore.onStream((runId, node, text) => sound.push(text));
+      const quiet = console.error;
+      console.error = () => undefined;
+      try { streamStore.stream(begun.id, 'ask', 'x'); } finally { console.error = quiet; }
+      assert.deepEqual(sound, ['x']);
+      bad.dispose();
+      good.dispose();
+      // A model that gives no usage (or none counted) still logs its answer, without token counts.
+      const bare = new WorkflowEngine({ root: base, steps, store: streamStore, model: { complete: async () => ({ text: '{"a":2}', model: 'Scripted' }) } });
+      const second = await bare.continue(flow, await bare.start(flow, 'hash', {}), never);
+      assert.equal(second.status, 'done', second.error);
+      const bareModel = (await streamStore.readLog(second.id)).find(entry => entry.type === 'model');
+      assert.equal(bareModel.inputTokens, undefined);
+    }
+
     console.log('Studio engine smoke passed');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
