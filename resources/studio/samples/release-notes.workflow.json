@@ -56,7 +56,7 @@
     { "id": "group", "type": "prompt", "title": "Group the changes", "prompt": "group-changes", "with": { "input": "${inputs.changes}" } },
     { "id": "draft", "type": "prompt", "title": "Draft the notes", "prompt": "draft-notes", "with": { "input": "${group.output}" } },
     { "id": "check", "type": "prompt", "title": "Check the notes", "prompt": "check-notes", "with": { "input": { "changes": "${inputs.changes}", "notes": "${draft.output.notes}" } } },
-    { "id": "review", "type": "gate", "title": "Do the notes read right?", "with": { "title": "Do the notes read right?", "show": { "notes": "${draft.output.notes}", "problems": "${check.output.problems}" } } },
+    { "id": "review", "type": "gate", "title": "Do the notes read right?", "with": { "title": "Do the notes read right?", "show": { "changes": "${inputs.changes}", "notes": "${draft.output.notes}", "problems": "${check.output.problems}" } } },
     { "id": "write", "type": "file.write", "title": "Write the notes", "with": { "path": "${inputs.output}", "content": "${draft.output.notes}" } }
   ],
   "edges": [

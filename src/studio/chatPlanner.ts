@@ -80,7 +80,7 @@ export function planExamples(folderOpen: boolean): string {
   return [
     'Examples of goals and the plans that fit (sketches; ids and wording are yours):',
     code,
-    '(b) "explain how the auth module works for new contributors": a "prompt" step on the attached folder, then "file.write" to docs/auth.md. Criteria: docs/auth.md exists and names the module\'s entry points.',
+    '(b) "turn these meeting notes into action items" (the notes are in the message or an input): a "prompt" step on that text, then "file.write" to notes/actions.md. Criteria: notes/actions.md lists each action with its owner. A prompt step sees only the text it is given, never files; a goal that needs the repository\'s files read uses a "code" step.',
     '(c) "write release notes from the last tag": a "prompt" step on the input, then "file.write" to RELEASE_NOTES.md. Criteria: RELEASE_NOTES.md exists and lists the changes since the tag.',
     '(d) "fix the failing test in src/x": one "code" step, "paths" ["src/x/"], "checks" ["test"]. Criteria: `npm test` passes; the test that failed is not skipped or deleted.'
   ].join('\n');

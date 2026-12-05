@@ -925,6 +925,7 @@ async function main() {
       assert.match(seen[0], /\(a\) "add a weather dashboard page": one or two "code" steps/);
       assert.doesNotMatch(seen[1], /\(a\) "add a weather dashboard page"/);
       assert.match(seen[1], /\(a\) Goals that change code need an open folder/);
+      for (const prompt of seen) { assert.doesNotMatch(prompt, /"prompt" step on the attached folder/); assert.match(prompt, /A prompt step sees only the text it is given, never files/); }
       for (const prompt of seen) { for (const letter of ['b', 'c', 'd']) { assert.match(prompt, new RegExp(`\\(${letter}\\) "`)); } }
       for (const line of seen[0].split('\n').filter(line => /^\([a-d]\) /.test(line))) { assert.ok(line.length < 600, `an example is under 600 characters: ${line.length}`); }
     }
@@ -1019,7 +1020,7 @@ async function main() {
       const recorder = { complete: async prompt => { seen.push(prompt); return { text: JSON.stringify({ reply: 'x', workflow: null }), model: 'm' }; } };
       await draftPlan(recorder, steps, { message: 'do it', history: [] }, never);
       await draftPlan(recorder, steps, { message: 'again', history: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }], scripts: ['test'], skills: [{ ref: 'r', name: 'n', description: 'd' }] }, never);
-      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), 'bb3601fb83db94d480e0791e9d5235a0eb517ce7a57b4133d479e7ecb1eb0d90');
+      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), '826f32d49c931c8a406a0d9230d0404f0a120b881517731e536be107a7b6408b');
       await draftPlan(recorder, steps, { message: 'do it', history: [], attachments: '' }, never);
       assert.equal(seen[2], seen[0], 'empty attachments change nothing');
       await draftPlan(recorder, steps, { message: 'do it', history: [{ role: 'user', text: 'earlier' }], attachments: '=== a.md (full) ===\nHELLO\n' }, never);

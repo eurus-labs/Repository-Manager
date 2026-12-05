@@ -197,7 +197,7 @@ export function isSpdxExpression(text: string): boolean {
 }
 
 /** Step types that were built in and are gone (plan 23): a saved workflow that uses one is told why. */
-const REMOVED_STEPS = new Set(['docs.requirements', 'requirements.compare']);
+export const REMOVED_STEPS = new Set(['docs.requirements', 'requirements.compare']);
 
 export function validateWorkflow(value: unknown, steps: Map<string, StepShape>): Problem[] {
   const problems: Problem[] = [];
