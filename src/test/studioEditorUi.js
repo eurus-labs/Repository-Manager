@@ -13,7 +13,7 @@ const { chromium } = require('playwright-core');
 
 const root = path.resolve(__dirname, '../..');
 const outputDir = path.join(root, 'ui-snapshots');
-const samplePath = path.join(root, 'resources', 'studio', 'samples', 'analyze-requirements.workflow.json');
+const samplePath = path.join(root, 'resources', 'studio', 'samples', 'release-notes.workflow.json');
 
 // --- the fake `vscode`: a text document, WorkspaceEdit, and the commands the page calls -------------
 const changeListeners = [];
@@ -125,37 +125,37 @@ async function main() {
   };
 
   try {
-    const page = await open(fs.readFileSync(samplePath, 'utf8'));
+    const page = await open(fs.readFileSync(samplePath, 'utf8'), { width: 1920 });
     // The diagram: one box per step, the engine's gate drawn on the step that writes, and the
     // workflow's own fields, inputs, prompts and types beside it.
-    assert.equal(await page.textContent('#title'), 'Analyze requirement changes');
-    assert.equal(await page.textContent('#subtitle'), 'analyze-requirements · 1.0.0 · 5 steps');
-    assert.deepEqual(await page.locator('#nodes .node').evaluateAll(nodes => nodes.map(node => node.dataset.node)), ['read-new', 'read-old', 'compare', 'analyze', 'write']);
+    assert.equal(await page.textContent('#title'), 'Write release notes');
+    assert.equal(await page.textContent('#subtitle'), 'release-notes · 1.0.0 · 5 steps');
+    assert.deepEqual(await page.locator('#nodes .node').evaluateAll(nodes => nodes.map(node => node.dataset.node)), ['group', 'draft', 'check', 'review', 'write']);
     assert.equal(await page.locator('#edges .edge').count(), 4);
     assert.equal(await page.textContent('.node[data-node="write"] .lock'), '🔒 asks before it writes files');
-    assert.equal(await page.locator('.node[data-node="compare"] .lock').count(), 0);
-    assert.equal(await page.textContent('.node[data-node="analyze"] .model'), 'AI');
-    // A condition shows as much as fits between the boxes, and all of it on hover.
-    assert.equal(await page.textContent('#edges .edge title'), 'Only when ${compare.output.changes}');
-    assert.match(await page.textContent('#edges .when'), /^\$\{comp.*…$/);
+    assert.equal(await page.textContent('.node[data-node="review"] .lock'), '⏸ waits for your answer');
+    assert.equal(await page.locator('.node[data-node="group"] .lock').count(), 0);
+    assert.equal(await page.textContent('.node[data-node="check"] .model'), 'AI');
+    assert.equal(await page.locator('#edges .when').count(), 0, 'the sample has no condition on an edge');
     assert.equal(await page.textContent('#problems'), 'None');
-    assert.match(await page.textContent('.effects'), /Sends to the Copilot model: analyze/);
+    assert.match(await page.textContent('.effects'), /Sends to the Copilot model: group, draft, check/);
     assert.equal(await page.isDisabled('#run'), false);
     // Each palette step says what it does (the description the chat's planner is given too).
     assert.match(await page.getAttribute('.palette .step[data-type="file.write"]', 'title'), /asks before it writes files\nWrites with\.content to a workspace file/);
     await snap(page, '30-studio-editor');
 
     // Select a step, rename it: the document's edges and references follow, and the page redraws.
-    await page.click('.node[data-node="compare"]');
-    await page.locator('#panel h2', { hasText: 'Match them by ID' }).waitFor();
-    await commit(page, '#f-ID', 'match');
-    await until(() => doc().nodes.some(node => node.id === 'match'), 'the rename');
-    assert.equal(doc().edges[2].when, '${match.output.changes}');
-    await page.locator('.node[data-node="match"].selected').waitFor();
+    await page.click('.node[data-node="check"]');
+    await page.locator('#panel h2', { hasText: 'Check the notes' }).waitFor();
+    await commit(page, '#f-ID', 'verify');
+    await until(() => doc().nodes.some(node => node.id === 'verify'), 'the rename');
+    assert.deepEqual([doc().edges[2].from, doc().edges[2].to], ['verify', 'review']);
+    assert.equal(doc().nodes.find(node => node.id === 'review').with.show.problems, '${verify.output.problems}');
+    await page.locator('.node[data-node="verify"].selected').waitFor();
     assert.equal(documentInEditor.isDirty, true, 'the edit did not go through the document');
     // A setting of the selected step, and a condition on its edge.
-    await commit(page, '#f-edge-2-when', '${match.output.counts.changed} > 0');
-    await until(() => doc().edges[2].when === '${match.output.counts.changed} > 0', 'the condition');
+    await commit(page, '#f-edge-2-when', '${verify.output.problems.length} > 0');
+    await until(() => doc().edges[2].when === '${verify.output.problems.length} > 0', 'the condition');
     await page.waitForFunction(() => [...document.querySelectorAll('#edges .edge title')].some(tip => tip.textContent.endsWith('> 0')));
 
     // Two edits sent quickly while the first is still being applied: both land.
@@ -208,7 +208,7 @@ async function main() {
     // Bad input is said, and the document is left alone.
     await page.click('#panel button:has-text("Back to workflow")');
     const kept = documentInEditor.getText();
-    await commit(page, '#f-type-ChangeAnalysis', '{ not json');
+    await commit(page, '#f-type-ReleaseNotes', '{ not json');
     await page.locator('#notice', { hasText: 'The schema is not valid JSON.' }).waitFor();
     assert.equal(documentInEditor.getText(), kept);
 
@@ -262,47 +262,47 @@ async function main() {
         await store.log(id, { at: startedAt, type: 'start' });
       };
       const NOW = Date.UTC(2026, 10, 28, 10, 0, 42);
-      // Dark: three steps done, the fourth running for 42 s, the last not started.
-      await begin('live-1', { states: { 'read-new': 'done', 'read-old': 'done', compare: 'done' } });
-      for (const [index, id] of ['read-new', 'read-old', 'compare'].entries()) {
+      // Dark: two steps done, the third running for 42 s, the last two not started.
+      await begin('live-1', { states: { group: 'done', draft: 'done' } });
+      for (const [index, id] of ['group', 'draft'].entries()) {
         await store.log('live-1', { at: at(1 + index * 2), type: 'node', node: id });
         await store.log('live-1', { at: at(2 + index * 2), type: 'done', node: id });
       }
-      await store.log('live-1', { at: at(0), type: 'node', node: 'analyze' });
-      await store.log('live-1', { at: at(1), type: 'tool', node: 'analyze', name: 'read_file', ok: true, note: 'docs/requirements.md:1-80' });
-      const live = await open(sampleText, { runs, now: NOW, width: 1760 });
+      await store.log('live-1', { at: at(0), type: 'node', node: 'check' });
+      await store.log('live-1', { at: at(1), type: 'tool', node: 'check', name: 'read_file', ok: true, note: 'docs/changes.md:1-80' });
+      const live = await open(sampleText, { runs, now: NOW, width: 1920 });
       await live.locator('#run-banner:not([hidden])').waitFor();
-      assert.match(await live.textContent('#run-banner .run-line'), /^Analyze requirement changes · Step 4 of 5 · started 10:00Running$/);
-      assert.equal(await live.textContent('#run-activity'), 'read_file docs/requirements.md:1-80');
+      assert.match(await live.textContent('#run-banner .run-line'), /^Write release notes · Step 3 of 5 · started 10:00Running$/);
+      assert.equal(await live.textContent('#run-activity'), 'read_file docs/changes.md:1-80');
       assert.equal(await live.isVisible('#run-stop'), true);
       assert.equal(await live.isVisible('#run-open'), true);
       const words = () => live.locator('#nodes .node').evaluateAll(nodes => Object.fromEntries(nodes.map(node => [node.dataset.node, [[...node.classList].filter(name => name.startsWith('run-')).join(' '), (node.querySelector('.run-word') || {}).textContent]])));
       assert.deepEqual(await words(), {
-        'read-new': ['run-done', '✓ Done'], 'read-old': ['run-done', '✓ Done'], compare: ['run-done', '✓ Done'],
-        analyze: ['run-running', '▶ Running · 0:42'], write: ['run-pending', '○ Not started']
+        group: ['run-done', '✓ Done'], draft: ['run-done', '✓ Done'], check: ['run-running', '▶ Running · 0:42'],
+        review: ['run-pending', '○ Not started'], write: ['run-pending', '○ Not started']
       });
-      assert.equal(await live.textContent('#run-status'), 'Analyze requirement changes: step 4 of 5, Analyze each change: running');
-      assert.match(await live.getAttribute('.node[data-node="analyze"]', 'aria-label'), /, running$/);
+      assert.equal(await live.textContent('#run-status'), 'Write release notes: step 3 of 5, Check the notes: running');
+      assert.match(await live.getAttribute('.node[data-node="check"]', 'aria-label'), /, running$/);
       assert.match(await live.getAttribute('.node[data-node="write"]', 'aria-label'), /not started$/);
       await snap(live, '33-studio-editor-run-live');
 
       // The status line changes only when a step starts or ends: more activity does not touch it.
       await live.evaluate(() => { window.__announced = 0; new MutationObserver(() => { window.__announced++; }).observe(document.getElementById('run-status'), { childList: true, characterData: true, subtree: true }); });
-      for (let i = 0; i < 3; i++) { await store.log('live-1', { at: at(3), type: 'tool', node: 'analyze', name: 'search', ok: true, note: `query ${i}` }); await new Promise(resolve => setTimeout(resolve, 300)); }
+      for (let i = 0; i < 3; i++) { await store.log('live-1', { at: at(3), type: 'tool', node: 'check', name: 'search', ok: true, note: `query ${i}` }); await new Promise(resolve => setTimeout(resolve, 300)); }
       await live.waitForFunction(() => document.getElementById('run-activity').textContent === 'search query 2');
       assert.equal(await live.evaluate(() => window.__announced), 0, 'the status line changed for an activity line');
       // A step ending and the next starting is announced once.
-      await store.log('live-1', { at: at(9), type: 'done', node: 'analyze' });
-      await store.log('live-1', { at: at(9), type: 'node', node: 'write' });
-      await live.waitForFunction(() => document.querySelector('.node[data-node="write"]').classList.contains('run-running'));
+      await store.log('live-1', { at: at(9), type: 'done', node: 'check' });
+      await store.log('live-1', { at: at(9), type: 'node', node: 'review' });
+      await live.waitForFunction(() => document.querySelector('.node[data-node="review"]').classList.contains('run-running'));
       assert.equal(await live.evaluate(() => window.__announced), 1, 'the status line did not change once for a step change');
-      assert.equal(await live.textContent('#run-status'), 'Analyze requirement changes: step 5 of 5, Write the analysis: running');
+      assert.equal(await live.textContent('#run-status'), 'Write release notes: step 4 of 5, Do the notes read right?: running');
       // Editing during a run stays possible; the run keeps the copy it started with, and the banner says so.
       assert.match(await live.textContent('#run-edit'), /keep editing/);
       await commit(live, '#f-Title', 'Retitled while running');
       await live.waitForFunction(() => !document.getElementById('run-earlier').hidden);
       assert.match(await live.textContent('#run-earlier'), /^Running an earlier version of this file\.$/);
-      assert.equal(await live.locator('.node[data-node="write"].run-running').count(), 1, 'the diagram lost the run after an edit');
+      assert.equal(await live.locator('.node[data-node="review"].run-running').count(), 1, 'the diagram lost the run after an edit');
       // Stop goes to the host with the run's id; Open in Runs asks for the view.
       await live.click('#run-stop');
       await until(() => stopCalls.length === 1, 'Stop');
@@ -317,8 +317,8 @@ async function main() {
       await store.log('live-1', { at: at(11), type: 'finish', status: 'stopped', reason: 'Cancelled' });
       await live.waitForFunction(() => document.getElementById('run-state').textContent === 'Stopped');
       assert.equal(await live.isVisible('#run-stop'), false);
-      assert.equal(await live.locator('.node[data-node="write"].run-stopped').count(), 1);
-      assert.match(await live.textContent('.node[data-node="write"] .run-word'), /^■ Stopped$/);
+      assert.equal(await live.locator('.node[data-node="review"].run-stopped').count(), 1);
+      assert.match(await live.textContent('.node[data-node="review"] .run-word'), /^■ Stopped$/);
       await live.click('#run-hide');
       assert.equal(await live.isVisible('#run-banner'), false);
       assert.equal(await live.locator('#nodes .node[class*="run-"]').count(), 0, 'a hidden run left its marks on the diagram');
@@ -326,14 +326,14 @@ async function main() {
 
       store = new RunStore(path.join(tmp, 'runs-2'));
       // Light, waiting at the step that writes: the word and the engine's lock both show.
-      await begin('live-2', { status: 'waiting', startedAt: at(100), states: { 'read-new': 'done', 'read-old': 'done', compare: 'done', analyze: 'done' },
+      await begin('live-2', { status: 'waiting', startedAt: at(100), states: { group: 'done', draft: 'done', check: 'done', review: 'done' },
         extra: { waiting: { node: 'write', kind: 'effect', title: 'Write a file: write', effect: 'write', preview: 'x' } } });
-      for (const [index, id] of ['read-new', 'read-old', 'compare', 'analyze'].entries()) {
+      for (const [index, id] of ['group', 'draft', 'check', 'review'].entries()) {
         await store.log('live-2', { at: at(101 + index * 2), type: 'node', node: id });
         await store.log('live-2', { at: at(102 + index * 2), type: 'done', node: id });
       }
       await store.log('live-2', { at: at(110), type: 'waiting', node: 'write', kind: 'effect', effect: 'write' });
-      const waiting = await open(sampleText, { theme: 'light', width: 1760, height: 820, runs, now: NOW });
+      const waiting = await open(sampleText, { theme: 'light', width: 1920, height: 820, runs, now: NOW });
       await waiting.locator('#run-banner:not([hidden])').waitFor();
       assert.match(await waiting.textContent('#run-banner .run-line'), /Step 5 of 5 · started 10:01Waiting for you$/);
       assert.equal(await waiting.isVisible('#run-stop'), false, 'Stop is offered while waiting at an approval');
@@ -347,18 +347,18 @@ async function main() {
       const older = { ...sample, nodes: [...sample.nodes, { id: 'gone', type: 'gate', title: 'Old check', with: { title: 'ok?' } }], edges: [...sample.edges, { from: 'write', to: 'gone' }] };
       // The page is open before the run starts: it is followed from its log, and it ends failed.
       const earlier = await open(sampleText, { runs, now: NOW });
-      await begin('live-3', { status: 'failed', workflow: older, hash: 'an-older-hash', startedAt: at(200), states: { 'read-new': 'done', 'read-old': 'failed' }, extra: { error: 'read-old: boom' } });
-      await store.log('live-3', { at: at(201), type: 'node', node: 'read-new' });
-      await store.log('live-3', { at: at(202), type: 'done', node: 'read-new' });
-      await store.log('live-3', { at: at(203), type: 'node', node: 'read-old' });
-      await store.log('live-3', { at: at(204), type: 'finish', status: 'failed', node: 'read-old', error: 'boom' });
+      await begin('live-3', { status: 'failed', workflow: older, hash: 'an-older-hash', startedAt: at(200), states: { group: 'done', draft: 'failed' }, extra: { error: 'draft: boom' } });
+      await store.log('live-3', { at: at(201), type: 'node', node: 'group' });
+      await store.log('live-3', { at: at(202), type: 'done', node: 'group' });
+      await store.log('live-3', { at: at(203), type: 'node', node: 'draft' });
+      await store.log('live-3', { at: at(204), type: 'finish', status: 'failed', node: 'draft', error: 'boom' });
       await earlier.locator('#run-banner:not([hidden])').waitFor();
       await earlier.waitForFunction(() => document.getElementById('run-state').textContent === 'Failed');
       assert.match(await earlier.textContent('#run-earlier'), /This was an earlier version of this file\. Steps no longer in the file: Old check \(gone\) — not started\./);
-      assert.equal(await earlier.textContent('.node[data-node="read-old"] .run-title'), 'Failed: boom');
+      assert.equal(await earlier.textContent('.node[data-node="draft"] .run-title'), 'Failed: boom');
       assert.equal(await earlier.locator('#nodes .node[data-node="gone"]').count(), 0, 'a step the file no longer has was drawn');
-      assert.equal(await earlier.textContent('.node[data-node="read-new"] .run-word'), '✓ Done');
-      await earlier.click('.node[data-node="read-old"]');
+      assert.equal(await earlier.textContent('.node[data-node="group"] .run-word'), '✓ Done');
+      await earlier.click('.node[data-node="draft"]');
       await earlier.locator('#run-note .error-text').waitFor();
       assert.equal(await earlier.textContent('#run-note .error-text'), 'boom');
       assert.match(await earlier.textContent('#run-note .run-state'), /Failed/);
@@ -368,9 +368,9 @@ async function main() {
       store = new RunStore(path.join(tmp, 'runs-4'));
       const since = new Date(Date.now() - 3000).toISOString();
       await begin('live-4', { startedAt: since });
-      await store.log('live-4', { at: since, type: 'node', node: 'read-new' });
+      await store.log('live-4', { at: since, type: 'node', node: 'group' });
       const ticking = await open(sampleText, { runs });
-      await ticking.locator('.node[data-node="read-new"] .tick').waitFor();
+      await ticking.locator('.node[data-node="group"] .tick').waitFor();
       const first = await ticking.textContent('.tick');
       await ticking.waitForFunction(text => document.querySelector('.tick').textContent !== text, first, { timeout: 4000 });
       await ticking.close();

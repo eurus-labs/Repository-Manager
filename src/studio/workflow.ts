@@ -196,6 +196,9 @@ export function isSpdxExpression(text: string): boolean {
   return expression() && index === tokens.length;
 }
 
+/** Step types that were built in and are gone (plan 23): a saved workflow that uses one is told why. */
+const REMOVED_STEPS = new Set(['docs.requirements', 'requirements.compare']);
+
 export function validateWorkflow(value: unknown, steps: Map<string, StepShape>): Problem[] {
   const problems: Problem[] = [];
   const add = (where: string, message: string) => problems.push({ where, message });
@@ -311,7 +314,12 @@ export function validateWorkflow(value: unknown, steps: Map<string, StepShape>):
   for (const [index, node] of workflow.nodes.entries()) {
     const where = `nodes[${index}] (${node.id})`;
     const shape = steps.get(node.type);
-    if (!shape) { add(where, `Unknown step type "${node.type}".`); continue; }
+    if (!shape) {
+      add(where, REMOVED_STEPS.has(node.type)
+        ? `"${node.type}" was removed in 3.15.0: Agent Studio no longer reads requirement documents. Replace this step, for example with a prompt step on the files.`
+        : `Unknown step type "${node.type}".`);
+      continue;
+    }
     const settings = node.with ?? {};
     if (!record(settings)) { add(`${where}.with`, '"with" is an object.'); continue; }
     for (const key of shape.required) { if (!(key in settings)) { add(`${where}.with.${key}`, `"${node.type}" needs "${key}".`); } }
@@ -349,7 +357,7 @@ export function validateWorkflow(value: unknown, steps: Map<string, StepShape>):
     for (const reference of referencesIn(settings)) { checkReference(`${where}.with`, reference, node, upstream); }
     if (node.forEach !== undefined) {
       const match = typeof node.forEach === 'string' ? /^\$\{([^{}]+)\}$/.exec(node.forEach.trim()) : null;
-      if (!match) { add(`${where}.forEach`, 'Write "forEach" as one reference, such as "${compare.output.changes}".'); }
+      if (!match) { add(`${where}.forEach`, 'Write "forEach" as one reference, such as "${split.output.items}".'); }
       else if (/^(item|index)\b/.test(match[1].trim())) { add(`${where}.forEach`, 'A loop cannot loop over its own item.'); }
       else { checkReference(`${where}.forEach`, match[1], undefined, upstream); }
     }

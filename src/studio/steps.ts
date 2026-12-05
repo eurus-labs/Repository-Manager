@@ -1,12 +1,10 @@
 /**
- * The built-in steps of phase 1 (docs/agent-studio.md): prompt, docs.requirements,
- * requirements.compare, file.write and gate. Each declares its effect; the engine, not the
- * workflow, decides where a person must approve. No `vscode` here.
+ * The built-in steps of phase 1 (docs/agent-studio.md): prompt, file.write and gate. Each declares
+ * its effect; the engine, not the workflow, decides where a person must approve. No `vscode` here.
  */
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { parseModelJson } from '../services/modelJson';
-import { git, MAX_REQUIREMENT_BYTES, MAX_REQUIREMENT_FILES, requirementsIn } from './requirementReader';
 import { checkValue } from './jsonSchema';
 import { isLocalPath, StepShape, Workflow, WorkflowNode } from './workflow';
 import { LoadedSkill, skillsPrompt } from './skills';
@@ -192,124 +190,6 @@ const promptStep: StepDefinition = {
   }
 };
 
-// ----------------------------------------------------------------------------- docs.requirements
-
-/** A folder in the workspace, or a folder elsewhere chosen as an input; with `ref`, a Git revision of it. */
-type Source = { path: string; ref?: string };
-
-function source(value: unknown, root: string): Source {
-  if (typeof value === 'string') { return { path: path.resolve(root, value) }; }
-  if (value && typeof value === 'object' && typeof (value as Source).path === 'string') {
-    const ref = (value as Source).ref;
-    if (ref !== undefined && (typeof ref !== 'string' || !/^[\w./@^~-]+$/.test(ref) || ref.startsWith('-'))) { throw new StepError(`"${String(ref)}" is not a Git revision.`); }
-    return { path: path.resolve(root, (value as Source).path), ref: ref || undefined };
-  }
-  throw new StepError('"from" must be a folder path, or { "path": …, "ref": … }.');
-}
-
-const DOC = /\.(rst|md)$/i;
-const SKIP = new Set(['.git', 'node_modules', '_build', 'out', 'dist']);
-
-async function filesIn(folder: string): Promise<string[]> {
-  const found: string[] = [];
-  const walk = async (dir: string, prefix: string) => {
-    if (found.length > MAX_REQUIREMENT_FILES) { return; }
-    const entries = await fs.readdir(dir, { withFileTypes: true });
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.isSymbolicLink() || SKIP.has(entry.name)) { continue; }
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) { await walk(path.join(dir, entry.name), relative); }
-      else if (entry.isFile() && DOC.test(entry.name)) { found.push(relative); }
-    }
-  };
-  await walk(folder, '');
-  return found;
-}
-
-export interface RequirementItem { id: string; title: string; file: string; line: number; text: string }
-
-const docsRequirements: StepDefinition = {
-  type: 'docs.requirements',
-  title: 'Read requirements',
-  description: `Reads the requirements (RST or Markdown with requirement IDs) in a folder (with.from); with.ref reads them at a Git revision of that folder's repository.`,
-  planning: { use: 'read existing requirement files that carry IDs (RST or Markdown)', avoid: 'writing or defining new requirements; use a prompt step and file.write, or a code step' },
-  effect: 'read',
-  required: ['from'],
-  optional: ['ref'],
-  localPaths: ['from'],
-  async run(input, context) {
-    const from = source(input.from, context.root);
-    const ref = typeof input.ref === 'string' && input.ref ? input.ref : from.ref;
-    const read = ref
-      ? { list: async () => (await git(['ls-tree', '-r', '--name-only', ref], from.path)).split('\n').filter(file => DOC.test(file)),
-          // "./": relative to the chosen folder, as ls-tree lists it, not to the repository root.
-          content: (file: string) => git(['show', `${ref}:./${file}`], from.path) }
-      : { list: () => filesIn(from.path), content: (file: string) => fs.readFile(path.join(from.path, file), 'utf8') };
-    const files = (await read.list()).slice(0, MAX_REQUIREMENT_FILES);
-    const requirements: RequirementItem[] = [];
-    const skipped: string[] = [];
-    for (const file of files) {
-      if (context.signal.cancelled) { throw new StepError('Cancelled'); }
-      const content = await read.content(file);
-      if (content.length > MAX_REQUIREMENT_BYTES) { skipped.push(file); continue; }
-      for (const [id, title, line, body] of requirementsIn(content, path.extname(file))) {
-        requirements.push({ id, title, file, line, text: body });
-      }
-    }
-    const revision = ref ? (await git(['rev-parse', ref], from.path)).trim() : undefined;
-    context.log({ type: 'read', node: context.node.id, files: files.length, requirements: requirements.length, revision });
-    return { revision, files: files.length, skipped, requirements };
-  }
-};
-
-// -------------------------------------------------------------------------- requirements.compare
-
-export type ChangeKind = 'added' | 'removed' | 'changed';
-export interface RequirementChange { id: string; change: ChangeKind; old?: RequirementItem; new?: RequirementItem; possibleRename?: string }
-
-const list = (value: unknown, name: string): RequirementItem[] => {
-  // Requirements of a document that was not read are unknown, not removed.
-  const skipped = value && typeof value === 'object' && !Array.isArray(value) ? (value as { skipped?: unknown }).skipped : undefined;
-  if (Array.isArray(skipped) && skipped.length) {
-    throw new StepError(`"${name}" is incomplete: ${skipped.length} document${skipped.length === 1 ? ' was' : 's were'} not read (${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ', …' : ''}), so their requirements would look added or removed.`);
-  }
-  const items = value && typeof value === 'object' && !Array.isArray(value) ? (value as { requirements?: unknown }).requirements : value;
-  if (!Array.isArray(items)) { throw new StepError(`"${name}" must be a list of requirements, or the output of docs.requirements.`); }
-  return items.filter((item): item is RequirementItem => Boolean(item) && typeof item.id === 'string');
-};
-const normal = (item: RequirementItem) => `${item.title}\n${item.text}`.replace(/\s+/g, ' ').trim();
-
-const requirementsCompare: StepDefinition = {
-  type: 'requirements.compare',
-  title: 'Compare requirements',
-  description: `Compares two outputs of Read requirements (with.old, with.new) by requirement ID: added, removed and changed requirements.`,
-  planning: { use: 'comparing two outputs of docs.requirements (two revisions, or two folders) by requirement ID', avoid: 'anything that does not have two sets of requirements to compare' },
-  effect: 'read',
-  required: ['old', 'new'],
-  async run(input) {
-    const before = new Map(list(input.old, 'old').map(item => [item.id, item]));
-    const after = new Map(list(input.new, 'new').map(item => [item.id, item]));
-    const changes: RequirementChange[] = [];
-    const unchanged: string[] = [];
-    for (const [id, item] of after) {
-      const old = before.get(id);
-      if (!old) { changes.push({ id, change: 'added', new: item }); }
-      else if (normal(old) !== normal(item)) { changes.push({ id, change: 'changed', old, new: item }); }
-      else { unchanged.push(id); }
-    }
-    for (const [id, item] of before) { if (!after.has(id)) { changes.push({ id, change: 'removed', old: item }); } }
-    // Same text under another ID: said, never merged.
-    const added = changes.filter(change => change.change === 'added');
-    for (const removed of changes.filter(change => change.change === 'removed')) {
-      const twin = added.find(change => normal({ ...change.new!, title: '' }) === normal({ ...removed.old!, title: '' }));
-      if (twin) { removed.possibleRename = twin.id; twin.possibleRename = removed.id; }
-    }
-    changes.sort((a, b) => a.id.localeCompare(b.id));
-    const count = (kind: ChangeKind) => changes.filter(change => change.change === kind).length;
-    return { changes, unchanged, counts: { added: count('added'), removed: count('removed'), changed: count('changed'), unchanged: unchanged.length } };
-  }
-};
-
 // ------------------------------------------------------------------------------------ file.write
 
 function rendered(input: Record<string, unknown>): string {
@@ -371,7 +251,7 @@ const gate: StepDefinition = {
   async run(input) { return { approved: true, title: input.title }; }
 };
 
-export const BUILT_IN_STEPS: StepDefinition[] = [promptStep, docsRequirements, requirementsCompare, fileWrite, gate];
+export const BUILT_IN_STEPS: StepDefinition[] = [promptStep, fileWrite, gate];
 
 export function stepRegistry(extra: StepDefinition[] = []): Map<string, StepDefinition> {
   return new Map([...BUILT_IN_STEPS, ...extra].map(step => [step.type, step]));
