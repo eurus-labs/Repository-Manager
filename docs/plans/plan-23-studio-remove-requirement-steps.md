@@ -1,6 +1,6 @@
 # Plan 23 — Remove the requirement steps from Agent Studio
 
-Status: approved
+Status: implemented
 Date: 2026-12-05
 Branch: `refactor/studio-remove-requirement-steps`
 Baseline: `main` at `679059687ae0640ea042c0d52d08ccdac3977c46` (after #202, not yet released as 3.15.0)
@@ -84,3 +84,17 @@ documents; Studio's other steps, the editor, runs, chat and the history graph wo
 ## Open questions
 
 None.
+
+## Implementation notes
+
+- The acceptance `rg` cannot print nothing: Decision 2 needs the two removed type names in
+  `src/studio/workflow.ts` (`REMOVED_STEPS`), and the tests for that message name them too
+  (`studioEngineSmoke.js`, `workflowEditSmoke.js`). Those are the only matches.
+- The new sample has three prompt steps (group, draft, check), the gate and `file.write`. It has no
+  `forEach` and no edge condition, so `studioEngineSmoke.js` covers loops, fan-in, an edge
+  condition and a repository input on synthetic prompt steps.
+- The planner's base prompt changed, so the fixed prompt hash in `studioChatSmoke.js` was re-taken.
+- Decision 2 said Retry and Skip of a removed step are refused by the existing checks. They are not:
+  Retry reopens the run and it fails again with "Unknown step type"; Skip is refused only when a
+  later step reads the step's output. No host code checks the step type. Both are tested at the
+  engine as they behave; no check was added.

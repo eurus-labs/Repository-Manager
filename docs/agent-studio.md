@@ -30,8 +30,8 @@ chain of steps, not only coding *(decided)*.
 ## Decisions
 
 - **Workflows are user-defined** *(decided)*. The Studio is not built around
-  one process. The requirement-to-code chain below is a sample workflow and
-  the first test of the engine.
+  one process. The requirement-to-code chain below is an example of what a
+  workflow can chain, not something the engine is built around.
 - **Customization is declarative** *(decided)*. People define:
   - workflows;
   - prompt steps;
@@ -72,7 +72,7 @@ The engine:
 - places gates by effect (see Safety). This is the safety boundary, so no
   workflow can change it.
 
-The engine knows nothing about Git, requirements or Jira.
+The engine knows nothing about Git or Jira.
 
 ### 2. What users define
 
@@ -89,8 +89,6 @@ The engine knows nothing about Git, requirements or Jira.
 
 Built-in steps are the features the extension has today, wrapped as steps:
 
-- **Docs:** read requirement documents (RST or MyST), read and write
-  clarification files.
 - **Review:** run review skills on files or a diff, with triage.
 - **Code:** agent step, check, Git diff, commit with a written message,
   branch.
@@ -452,7 +450,9 @@ takes days and includes a meeting.
 | Implement | one task of `Plan` | branch and commits; task updated |
 
 The schemas (`Analysis`, `Plan`), the prompt steps and the goal-alignment
-review skill belong to this sample, not to the engine.
+review skill belong to this sample, not to the engine. The steps that read and compare
+requirement documents, which its Analyze stage needed, were removed in 3.15.0, so this chain is a
+design, not a workflow that runs today.
 
 Its open points:
 
@@ -485,7 +485,7 @@ example above. Validation reports every problem it finds, with where it is:
 - references: each one reads a declared input, the loop item (only with `forEach`), or
   `<node>.output` of a node that runs before it.
 
-A path written literally in the file (`file.write` `path`, `docs.requirements` `from`) must be
+A path written literally in the file (`file.write` `path`) must be
 relative and stay inside the workspace. A path chosen by the person as an input may be anywhere
 for reading. `file.write` checks its target again when it runs. It refuses a target that is a
 symbolic link, or whose nearest existing folder resolves outside the workspace.
@@ -525,10 +525,12 @@ A waiting run goes on after a restart. The run also records the file's hash and 
 | Type | Effect | What it does |
 | --- | --- | --- |
 | `prompt` | read, uses the model | Sends `input` as data with the prompt's instructions and output schema. The reply must be one JSON object that fits the schema; one repair turn, then the node fails with the schema problems. Input over 120,000 characters fails: loop with `forEach` |
-| `docs.requirements` | read | Requirements in the `.rst` and `.md` files of a folder; with `ref`, at that Git revision (`git ls-tree` and `git show`), with the commit it read. A folder below the repository root is read as that folder |
-| `requirements.compare` | read | Refuses a list with unread documents (`skipped`), since their requirements would look added or removed. Matches two lists by ID: `added`, `removed`, `changed` (title or text differ), `unchanged`, and counts. Same text under another ID is a `possibleRename`, never merged |
 | `file.write` | write | Text, JSON, or Markdown with fenced JSON (`markdown-json`), inside the workspace |
 | `gate` | — | Waits for the person, showing `show` |
+
+Two steps that read and compared requirement documents were removed in 3.15.0 (plan 23). A
+workflow file that still has one opens in the editor, and the validator says the step was removed
+and to use a prompt step on the files instead; Run stays refused until it is replaced.
 
 **In VS Code** (`studioCommands.ts`):
 
@@ -541,10 +543,10 @@ A waiting run goes on after a restart. The run also records the file's hash and 
   **Continue**) and **Stop Run**. Closing it leaves the run waiting.
 - **Show Workflow Runs** lists runs: a waiting one goes on, any other opens its state and log.
 
-**Sample.** `analyze-requirements.workflow.json` (stage 1 of the sample above): read the new
-requirements and the previous ones at a revision, compare them by ID, analyze each change with
-the model (`forEach`), and write `analysis/requirement-changes.md` after approval. With no change,
-analysis and writing are skipped.
+**Sample.** `release-notes.workflow.json` (the only one in `resources/studio/samples/`): from a
+list of changes (text input), a prompt step groups them, a second drafts the notes, a third
+checks the draft against the list, a gate asks "Do the notes read right?", and `file.write` saves
+`RELEASE_NOTES.md` (the path is an input with that default) after the engine's approval.
 
 **Not in phase 1:**
 

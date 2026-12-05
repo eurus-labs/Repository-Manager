@@ -271,6 +271,9 @@ async function main() {
     answers.quickPick.push(item => { offered.push(`${item.label} ${item.description}`); return false; });
     await commands.get('repositoryManager.studio.runWorkflow')();
     assert.ok(['note', 'note-2', 'note-3', 'note-4', 'from-url'].every(id => offered.includes(`${id} Library`)), offered.join(', '));
+    // The samples shipped with the extension: the release notes, and nothing about requirements.
+    assert.ok(offered.some(entry => /Sample$/.test(entry) && entry.startsWith('release-notes ')), offered.join(', '));
+    assert.deepEqual(offered.filter(entry => /Sample$/.test(entry)).length, 1, offered.join(', '));
     // ---- Run progress (plan 3): the notification names the step and what it does; the caller gets this
     // ---- run's log entries only, in order, and stops getting them when the run returns or throws.
     {

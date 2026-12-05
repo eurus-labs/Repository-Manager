@@ -118,7 +118,8 @@ function scripted(replies) {
 async function main() {
   // ---- The catalog the model is given names every step and what it asks.
   const catalog = stepCatalog(steps);
-  for (const type of ['prompt', 'docs.requirements', 'requirements.compare', 'file.write', 'gate']) { assert.match(catalog, new RegExp(`^- ${type.replace('.', '\\.')}:`, 'm')); }
+  for (const type of ['prompt', 'file.write', 'gate']) { assert.match(catalog, new RegExp(`^- ${type.replace('.', '\\.')}:`, 'm')); }
+  assert.doesNotMatch(catalog, /^- (?:docs|requirements)\./m, 'a removed step is still offered to the planner');
   assert.match(catalog, /file\.write: .*a person approves it first/);
 
   // ---- A first plan, valid at once: filled in (schema, id, version) and sent with the chosen model.
@@ -903,8 +904,9 @@ async function main() {
     const codePlan = () => plan({ criteria: ['`npm test` passes', 'src/weather/ holds the dashboard component'], nodes: [
       { id: 'build', type: 'code', title: 'Build the dashboard', with: { task: 'Build a weather dashboard page', paths: ['src/weather/'], checks: ['lint', 'test'] } }
     ], edges: [] });
-    const docsPlan = () => plan({ criteria: ['The requirements are listed in the report'], nodes: [
-      { id: 'define', type: 'docs.requirements', title: 'Define Requirements', with: { from: 'docs' } }
+    // A plan that only answers: the wrong plan for a goal that changes code.
+    const docsPlan = () => plan({ criteria: ['The page ideas are listed in the answer'], nodes: [
+      { id: 'describe', type: 'prompt', title: 'Describe the page', prompt: 'summarize', with: { input: '${inputs.text}' } }
     ], edges: [] });
 
     // Catalog and prompt: a use/avoid pair for every step type; example (a) with a folder, a note without.
@@ -912,10 +914,10 @@ async function main() {
       const catalog = stepCatalog(steps);
       assert.equal((catalog.match(/^  use: .+/gm) || []).length, steps.size);
       assert.equal((catalog.match(/^  avoid: .+/gm) || []).length, steps.size);
-      for (const type of ['prompt', 'docs.requirements', 'requirements.compare', 'file.write', 'gate', 'code']) {
+      for (const type of ['prompt', 'file.write', 'gate', 'code']) {
         assert.ok(steps.has(type) && steps.get(type).planning, `${type} has planning lines`);
       }
-      assert.match(catalog, /docs\.requirements: .*\n  use: read existing requirement files that carry IDs.*\n  avoid: writing or defining new requirements/);
+      assert.match(catalog, /prompt: .*\n  use: reasoning over, summarising, classifying or drafting text.*\n  avoid: reading or writing files or changing code/);
       const seen = [];
       const recorder = { complete: async prompt => { seen.push(prompt); return { text: JSON.stringify({ reply: 'x', workflow: null }), model: 'm' }; } };
       await draftPlan(recorder, steps, { message: 'hello', history: [], scripts: ['test'] }, never);
@@ -927,9 +929,9 @@ async function main() {
       for (const line of seen[0].split('\n').filter(line => /^\([a-d]\) /.test(line))) { assert.ok(line.length < 600, `an example is under 600 characters: ${line.length}`); }
     }
 
-    // The user's report: a coding goal planned as one docs.requirements step is repaired once with the reason.
+    // The user's report: a coding goal planned as one prompt step is repaired once with the reason.
     {
-      const model = scripted([{ reply: 'Define the requirements.', workflow: docsPlan() }, { reply: 'Build it.', workflow: codePlan() }]);
+      const model = scripted([{ reply: 'Describe the page.', workflow: docsPlan() }, { reply: 'Build it.', workflow: codePlan() }]);
       const draft = await draftPlan(model, steps, { ...folder, message: 'i need to create a weather dashboard' }, never);
       assert.equal(model.calls.length, 2);
       assert.match(model.calls[1].prompt, /The request asks to change code/);
@@ -972,7 +974,7 @@ async function main() {
     // No false repair: 6 coding and 6 other messages, in both languages; and never without a folder.
     {
       const coding = ['i need to create a weather dashboard', 'fix the failing test in src/x', 'Add an endpoint that lists users', 'tạo một trang thời tiết', 'sửa lỗi ở giao diện đăng nhập', 'xây ứng dụng ghi chú'];
-      const other = ['summarise the open issues in docs/', 'analyse requirement changes since v1.2', 'write release notes from the last tag', 'tóm tắt các thay đổi trong tài liệu', 'explain what this plan does', 'phân tích yêu cầu của phiên bản 1.2'];
+      const other = ['summarise the open issues in docs/', 'analyse the changes since v1.2', 'write release notes from the last tag', 'tóm tắt các thay đổi trong tài liệu', 'explain what this plan does', 'phân tích các thay đổi của phiên bản 1.2'];
       for (const message of coding) { assert.equal(asksForCode(message), true, message); }
       for (const message of other) { assert.equal(asksForCode(message), false, message); }
       for (const message of other) {
@@ -1011,13 +1013,13 @@ async function main() {
   {
     const { execFileSync } = require('node:child_process');
     const crypto = require('node:crypto');
-    // The prompt without attachments does not change with them (sha256 of two fixed requests; re-taken in plan 9, which changed the base prompt).
+    // The prompt without attachments does not change with them (sha256 of two fixed requests; re-taken in plan 9 and plan 23, which changed the base prompt).
     {
       const seen = [];
       const recorder = { complete: async prompt => { seen.push(prompt); return { text: JSON.stringify({ reply: 'x', workflow: null }), model: 'm' }; } };
       await draftPlan(recorder, steps, { message: 'do it', history: [] }, never);
       await draftPlan(recorder, steps, { message: 'again', history: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }], scripts: ['test'], skills: [{ ref: 'r', name: 'n', description: 'd' }] }, never);
-      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), '9eb36e04af839884172668181ab6f9ed7d6a06c7492497b2af747e860eda81b0');
+      assert.equal(crypto.createHash('sha256').update(JSON.stringify(seen)).digest('hex'), 'bb3601fb83db94d480e0791e9d5235a0eb517ce7a57b4133d479e7ecb1eb0d90');
       await draftPlan(recorder, steps, { message: 'do it', history: [], attachments: '' }, never);
       assert.equal(seen[2], seen[0], 'empty attachments change nothing');
       await draftPlan(recorder, steps, { message: 'do it', history: [{ role: 'user', text: 'earlier' }], attachments: '=== a.md (full) ===\nHELLO\n' }, never);
@@ -1322,7 +1324,7 @@ async function main() {
   // ---- A plan's `model` and `skills` on a step that uses no model are dropped, not repaired (plan 8); the
   // ---- validator still reports them in a file a person wrote.
   {
-    const stray = { id: 'req', type: 'docs.requirements', model: 'copilot:gpt-4o', skills: ['github:a/b/c@' + 'a'.repeat(40)], with: {} };
+    const stray = { id: 'req', type: 'gate', model: 'copilot:gpt-4o', skills: ['github:a/b/c@' + 'a'.repeat(40)], with: {} };
     const drafted = plan({ nodes: [...plan().nodes, stray, { id: 'odd', type: 'no.such.step', model: 'copilot:gpt-4o', skills: ['x'] }] });
     const cleaned = normalizePlan(drafted, undefined, 'x', steps);
     const node = id => cleaned.nodes.find(item => item.id === id);
@@ -1336,13 +1338,13 @@ async function main() {
     assert.equal(kept.model, 'copilot:gpt-4o');
     assert.equal(kept.skills.length, 1);
     // Through the planner: the draft has no such problem and no repair turn was needed.
-    const strayOnly = plan({ nodes: [...plan().nodes, { id: 'req', type: 'docs.requirements', model: 'copilot:gpt-4o', with: {} }] });
+    const strayOnly = plan({ nodes: [...plan().nodes, { id: 'req', type: 'gate', model: 'copilot:gpt-4o', with: {} }] });
     const model = scripted([{ reply: 'A plan.', workflow: strayOnly }, { reply: 'again', workflow: strayOnly }]);
     const draft = await draftPlan(model, steps, { message: 'Plan', history: [] }, never);
     assert.deepEqual(draft.problems.filter(problem => /does not use a model/.test(problem.message)), []);
     // A workflow file written by a person is still told.
     const filed = validateWorkflow({ schema: 'repository-manager/workflow@1', id: 'x', version: '1', ...plan({ nodes: [...plan().nodes, stray] }) }, steps);
-    assert.ok(filed.some(problem => /"docs\.requirements" does not use a model/.test(problem.message)));
+    assert.ok(filed.some(problem => /"gate" does not use a model/.test(problem.message)));
   }
 
   // ---- The manifest: the chat is in the Secondary Side Bar (right, as Copilot's), and nothing of
