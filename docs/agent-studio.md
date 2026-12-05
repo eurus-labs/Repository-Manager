@@ -30,8 +30,8 @@ chain of steps, not only coding *(decided)*.
 ## Decisions
 
 - **Workflows are user-defined** *(decided)*. The Studio is not built around
-  one process. The requirement-to-code chain below is an example of what a
-  workflow can chain, not something the engine is built around.
+  one process. The release-notes sample (`resources/studio/samples/`) is an
+  example of what a workflow can chain, not something the engine is built around.
 - **Customization is declarative** *(decided)*. People define:
   - workflows;
   - prompt steps;
@@ -115,25 +115,23 @@ whichever place the workflow came from.
 ```json
 {
   "schema": "repository-manager/workflow@1",
-  "id": "requirement-to-plan",
+  "id": "changes-to-plan",
   "version": "1.2.0",
-  "title": "Requirement to plan",
-  "inputs": { "oldRequirements": { "type": "repository" }, "goals": { "type": "file" } },
-  "types": { "Analysis": { "$schema": "…", "type": "object", "properties": { } } },
-  "prompts": { "analyze": { "instructions": "…", "input": "…", "output": "Analysis" } },
+  "title": "Changes to plan",
+  "inputs": { "changes": { "type": "file" }, "goals": { "type": "file" } },
+  "types": { "Plan": { "$schema": "…", "type": "object", "properties": { } } },
+  "prompts": { "plan": { "instructions": "…", "input": "…", "output": "Plan" } },
   "connections": { "jira": { "mcpServer": "jira", "tools": ["create_issue"] } },
   "nodes": [
-    { "id": "read-old", "type": "docs.read", "with": { "from": "${inputs.oldRequirements}" } },
-    { "id": "analyze", "type": "prompt", "prompt": "analyze", "with": { "old": "${read-old.output}" } },
+    { "id": "plan", "type": "prompt", "prompt": "plan", "with": { "input": "${inputs.changes}" } },
     { "id": "review", "type": "review.run", "with": { "skills": ["goal-alignment"] } },
     { "id": "approve", "type": "gate", "with": { "show": "${review.output}" } }
   ],
   "edges": [
-    { "from": "read-old", "to": "analyze" },
-    { "from": "analyze", "to": "review" },
+    { "from": "plan", "to": "review" },
     { "from": "review", "to": "approve", "when": "${review.output.blocking} == 0" }
   ],
-  "layout": { "read-old": [0, 0], "analyze": [240, 0] }
+  "layout": { "plan": [0, 0], "review": [240, 0] }
 }
 ```
 
@@ -193,10 +191,10 @@ The Studio opens a workflow in a webview editor:
 People describe what they want, and the AI drafts it. Drafting comes in three
 forms:
 
-- **New workflow.** "Every Monday, read the requirements changed last week,
-  compare them with release 3, and draft open points for the PO" becomes a
-  workflow JSON: nodes, edges, prompt steps and schemas.
-- **New node.** "A step that extracts acceptance criteria from a requirement"
+- **New workflow.** "Every Monday, group last week's merged changes by area
+  and draft the release notes" becomes a workflow JSON: nodes, edges, prompt
+  steps and schemas.
+- **New node.** "A step that lists the breaking changes in a changelog"
   becomes a prompt step with its instructions, input and output schema.
 - **Change.** "Add a review before the gate" or "loop over each epic" is
   applied to the open workflow.
@@ -275,7 +273,7 @@ All optional, so every 2.19.0 workflow stays valid:
 
 ```json
 {
-  "criteria": ["Each changed requirement has an open point or a reason why not"],
+  "criteria": ["Each breaking change has a migration note"],
   "defaults": { "model": "copilot:gpt-5" },
   "nodes": [
     { "id": "analyze", "type": "prompt", "prompt": "analyze",
@@ -432,33 +430,6 @@ need down first. If it opens, settle these before any code:
 - **Previews are shown as text only.** They hold file contents and model text.
 - **Skill scripts in an image.** An image has no Docker daemon, and a direct
   run has network access.
-
-## Sample workflow: requirement to code
-
-The user's own chain, built from the layers above. It is split into
-workflows that hand over files committed to the repository, because the chain
-takes days and includes a meeting.
-
-| Workflow | Starts from | Ends with |
-| --- | --- | --- |
-| Analyze | new requirements (this repository), old ones (RST in a separate repository) | `Analysis`: per requirement, added, changed, removed or unchanged; impact; open points |
-| Review against goals | `Analysis`, customer goals | findings: requirement serving no goal; goal not covered; conflict with a goal |
-| Prepare DoU | `Analysis`, findings | DoU (Discussion of Understanding): a clarification file (schema v3), one item per open point or finding |
-| *(PO discussion, people)* | DoU | answers recorded as response and decision events |
-| Plan | resolved DoU | `Plan`: initiative → epics → tasks, `key` empty |
-| Create in Jira | `Plan` | issues created (External gate); keys written back to `Plan` |
-| Implement | one task of `Plan` | branch and commits; task updated |
-
-The schemas (`Analysis`, `Plan`), the prompt steps and the goal-alignment
-review skill belong to this sample, not to the engine. The steps that read and compare
-requirement documents, which its Analyze stage needed, were removed in 3.15.0, so this chain is a
-design, not a workflow that runs today.
-
-Its open points:
-
-- where the customer's goals are written, and whether they have IDs;
-- which findings block the Plan;
-- which Jira MCP server to use (later: the I/O comes first *(decided)*).
 
 ## Phase 1 as built
 

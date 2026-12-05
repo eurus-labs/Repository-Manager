@@ -357,7 +357,7 @@ export function validateWorkflow(value: unknown, steps: Map<string, StepShape>):
     for (const reference of referencesIn(settings)) { checkReference(`${where}.with`, reference, node, upstream); }
     if (node.forEach !== undefined) {
       const match = typeof node.forEach === 'string' ? /^\$\{([^{}]+)\}$/.exec(node.forEach.trim()) : null;
-      if (!match) { add(`${where}.forEach`, 'Write "forEach" as one reference, such as "${compare.output.changes}".'); }
+      if (!match) { add(`${where}.forEach`, 'Write "forEach" as one reference, such as "${split.output.items}".'); }
       else if (/^(item|index)\b/.test(match[1].trim())) { add(`${where}.forEach`, 'A loop cannot loop over its own item.'); }
       else { checkReference(`${where}.forEach`, match[1], undefined, upstream); }
     }
