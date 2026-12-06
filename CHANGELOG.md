@@ -18,11 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The Studio Chat plans the right steps and writes criteria you can check.** The planner is now told when to use each step type and when not to, and is shown four worked examples. A goal that changes code, such as "create a weather dashboard", gets `code` steps instead of a step that only reads requirement files. When a plan for such a goal has no code step, or a criterion cannot be checked ("requirements are defined"), the planner is asked once to fix it; a plan that still has either shows them on its card under "Check before running", and Run stays on.
+- **The Studio Chat plans the right steps and writes criteria you can check.** The planner is now told when to use each step type and when not to, and is shown four worked examples. A goal that changes code, such as "create a weather dashboard", gets `code` steps instead of a plan that only answers. When a plan for such a goal has no code step, or a criterion cannot be checked ("requirements are defined"), the planner is asked once to fix it; a plan that still has either shows them on its card under "Check before running", and Run stays on.
 
 ### Removed
 
-- The Requirements sidebar and clarification editor have been removed. Agent Studio still reads and compares requirements; existing clarification files remain available as Markdown.
+- The Requirements sidebar and clarification editor have been removed; existing clarification files remain available as Markdown.
+- **Agent Studio no longer reads or compares requirement documents.** The `docs.requirements` and `requirements.compare` steps and the "Analyze requirement changes" sample are gone. A workflow that still uses one of the steps opens in the editor with the problem "was removed in 3.15.0" and cannot run until you replace the step, for example with a prompt step on the files; its earlier runs stay readable in the Runs view. The new sample, "Write release notes", groups a list of changes, drafts and checks the notes, asks you, and writes `RELEASE_NOTES.md`.
 
 ## [3.14.0] - 2026-11-28
 

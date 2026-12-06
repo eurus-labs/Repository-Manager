@@ -1,0 +1,69 @@
+{
+  "schema": "repository-manager/workflow@1",
+  "id": "release-notes",
+  "version": "1.0.0",
+  "title": "Write release notes",
+  "description": "Groups a list of changes, drafts release notes from them, checks the draft against the list, and writes RELEASE_NOTES.md after you read the notes and approve the write.",
+  "inputs": {
+    "changes": { "type": "string", "title": "Changes since the last release" },
+    "output": { "type": "string", "title": "Notes file", "default": "RELEASE_NOTES.md" }
+  },
+  "types": {
+    "ChangeGroups": {
+      "type": "object",
+      "required": ["groups"],
+      "properties": {
+        "groups": {
+          "type": "array",
+          "description": "Related changes together, for example new features, fixes and removals.",
+          "items": {
+            "type": "object",
+            "required": ["heading", "items"],
+            "properties": {
+              "heading": { "type": "string" },
+              "items": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "ReleaseNotes": {
+      "type": "object",
+      "required": ["notes"],
+      "properties": { "notes": { "type": "string", "description": "The release notes, as Markdown." } }
+    },
+    "NotesCheck": {
+      "type": "object",
+      "required": ["problems"],
+      "properties": { "problems": { "type": "array", "items": { "type": "string" }, "description": "Changes the notes leave out or get wrong; empty when there are none." } }
+    }
+  },
+  "prompts": {
+    "group-changes": {
+      "instructions": "You prepare release notes for the users of a product. The input is a list of changes. Put related changes together under short headings such as New, Improved, Fixed and Removed, and word each change for a user, not for a developer. Use only what the input says; do not invent changes.",
+      "output": "ChangeGroups"
+    },
+    "draft-notes": {
+      "instructions": "You write release notes in Markdown from grouped changes: a short summary sentence, then each group as a heading with a bullet list. Keep every change; do not add changes that are not in the input.",
+      "output": "ReleaseNotes"
+    },
+    "check-notes": {
+      "instructions": "You check release notes against the list of changes they were written from. The input holds both. List each change the notes leave out and each statement in the notes that the changes do not support. Reply with an empty list when there are none.",
+      "output": "NotesCheck"
+    }
+  },
+  "nodes": [
+    { "id": "group", "type": "prompt", "title": "Group the changes", "prompt": "group-changes", "with": { "input": "${inputs.changes}" } },
+    { "id": "draft", "type": "prompt", "title": "Draft the notes", "prompt": "draft-notes", "with": { "input": "${group.output}" } },
+    { "id": "check", "type": "prompt", "title": "Check the notes", "prompt": "check-notes", "with": { "input": { "changes": "${inputs.changes}", "notes": "${draft.output.notes}" } } },
+    { "id": "review", "type": "gate", "title": "Do the notes read right?", "with": { "title": "Do the notes read right?", "show": { "changes": "${inputs.changes}", "notes": "${draft.output.notes}", "problems": "${check.output.problems}" } } },
+    { "id": "write", "type": "file.write", "title": "Write the notes", "with": { "path": "${inputs.output}", "content": "${draft.output.notes}" } }
+  ],
+  "edges": [
+    { "from": "group", "to": "draft" },
+    { "from": "draft", "to": "check" },
+    { "from": "check", "to": "review" },
+    { "from": "review", "to": "write" }
+  ],
+  "layout": { "group": [0, 0], "draft": [260, 0], "check": [520, 0], "review": [780, 0], "write": [1040, 0] }
+}

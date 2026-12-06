@@ -9,7 +9,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { condition, referenceRoot, referencesIn, resolve, Scope } from './expressions';
 import { CancelSignal, CodeServices, StepContext, StepDefinition, StepError, StudioModel } from './steps';
-import { runOrder, Workflow, WorkflowNode } from './workflow';
+import { REMOVED_STEPS, runOrder, Workflow, WorkflowNode } from './workflow';
 import { LoadedSkill } from './skills';
 import { journalTime, recoverJournal } from '../agent/writeJournal';
 
@@ -286,6 +286,12 @@ export function recoveryOptions(state: RunState, workflow: Workflow): RecoveryOp
   // A failed run ended at its failed step; a stopped one (or one cut short) at the first step not done or skipped.
   const node = order.find(id => state.nodes[id]?.status === 'failed') ?? order.find(id => !['done', 'skipped'].includes(state.nodes[id]?.status ?? 'pending'));
   if (!node) { return { unavailable: 'Every step of this run is done or skipped, so there is no step to retry or skip.' }; }
+  // A step this version no longer has (plan 23) can neither run again nor be stepped over safely: the run cannot go on.
+  const removed = order.find(id => !['done', 'skipped'].includes(state.nodes[id]?.status ?? 'pending') && REMOVED_STEPS.has(workflow.nodes.find(candidate => candidate.id === id)?.type ?? ''));
+  if (removed) {
+    const type = workflow.nodes.find(candidate => candidate.id === removed)?.type;
+    return { unavailable: `This run cannot go on: its step "${removed}" uses "${type}", which was removed in 3.15.0. Start a new run of a workflow that no longer uses it.` };
+  }
   const titleOf = (id: string) => workflow.nodes.find(candidate => candidate.id === id)?.title ?? id;
   const later = new Set(order.slice(order.indexOf(node) + 1));
   const reads = (value: unknown): boolean => referencesIn(value).some(reference => { try { return referenceRoot(reference) === node; } catch { return false; } });

@@ -330,10 +330,10 @@ async function main() {
     const advice = await open({ height: 760 });
     const docsOnly = plan();
     docsOnly.criteria = ['Requirements are defined', 'Data sources are identified'];
-    docsOnly.nodes = [{ id: 'define', type: 'docs.requirements', title: 'Define Requirements', with: { from: 'docs' } }];
-    docsOnly.edges = []; docsOnly.prompts = {}; docsOnly.types = {};
+    docsOnly.nodes = [{ id: 'describe', type: 'prompt', title: 'Describe the page', prompt: 'summarize', with: { input: '${inputs.text}' } }];
+    docsOnly.edges = [];
     const promptsBefore = prompts.length;
-    replies.push({ reply: 'Define the requirements first.', workflow: docsOnly }, { reply: 'Still the same plan.', workflow: docsOnly });
+    replies.push({ reply: 'Describe the page first.', workflow: docsOnly }, { reply: 'Still the same plan.', workflow: docsOnly });
     await advice.fill('#message', 'i need to create a weather dashboard');
     await advice.press('#message', 'Enter');
     const adviceCard = advice.locator('.card[data-card="current"]');

@@ -377,7 +377,7 @@
       node.type === 'prompt' ? choice('Prompt', node.prompt || '', [['', '(choose)'], ...Object.keys(workflow.prompts || {}).map(name => [name, name])],
         value => send({ op: 'setNode', id: node.id, field: 'prompt', value }), 'node-prompt') : null,
       field('For each', node.forEach, value => send({ op: 'setNode', id: node.id, field: 'forEach', value }),
-        { placeholder: '${compare.output.changes}', hint: 'Runs once per item, with ${item} and ${index}.' }),
+        { placeholder: '${split.output.items}', hint: 'Runs once per item, with ${item} and ${index}.' }),
       section('Settings', keys.length ? keys.map(key => field(key, settings[key], value => send({ op: 'setSetting', id: node.id, key, value }),
         { multiline: true, key: `setting-${key}`, required: step.required.includes(key), hint: key === keys[0] ? 'Text, JSON, or ${references}.' : undefined }))
         : el('p', { class: 'muted', text: 'This step has no settings.' })),
@@ -385,7 +385,7 @@
         outgoing.length ? outgoing.map(({ edge, index }) => el('div', { class: 'item' },
           el('div', { class: 'item-head' }, el('span', { text: `→ ${edge.to}` }),
             el('button', { type: 'button', class: 'link', text: 'Remove', 'aria-label': `Remove the edge to ${edge.to}`, onclick: () => send({ op: 'removeEdge', index }) })),
-          field('Only when', edge.when, value => send({ op: 'setEdgeWhen', index, value }), { key: `edge-${index}-when`, placeholder: '${compare.output.counts.changed} > 0' })))
+          field('Only when', edge.when, value => send({ op: 'setEdgeWhen', index, value }), { key: `edge-${index}-when`, placeholder: '${check.output.problems.length} > 0' })))
           : el('p', { class: 'muted', text: 'Nothing runs after this step.' }),
         others.length ? el('div', { class: 'adder' }, target, el('button', { type: 'button', text: 'Add next step', onclick: () => send({ op: 'addEdge', from: node.id, to: target.value }) })) : null),
       incoming.length ? section('After', el('p', { class: 'muted', text: incoming.map(edge => edge.from).join(', ') })) : null,

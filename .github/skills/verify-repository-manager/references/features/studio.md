@@ -6,7 +6,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 ## Sub-features
 - workflow-file: the `repository-manager/workflow@1` format and its validation.
 - engine: dependency order, `when`, `forEach`, gates, runs kept and resumed.
-- steps: prompt, docs.requirements, requirements.compare, file.write, gate, code (reviewed after it runs).
+- steps: prompt, file.write, gate, code (reviewed after it runs).
 - skills: SKILL.md folders from GitHub sources, pinned to a commit, cached, trusted once per source.
 - commands: Run Workflow… (library, folder, samples, or a given file), Show Workflow Runs.
 - editor: the Workflow Editor for `*.workflow.json`.
@@ -18,7 +18,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - Secondary Side Bar (right) **Studio** → **Chat**: type a goal; **New Studio Chat** and **Studio Chat History** are on the view's title bar.
 
 ## Driving it
-- Node: `studioEngineSmoke.js` (the sample on a real Git repository with a scripted model), `studioCommandsSmoke.js`
+- Node: `studioEngineSmoke.js` (the release-notes sample with a scripted model, and synthetic steps for loops, fan-in and conditions), `studioCommandsSmoke.js`
   (the commands with a scripted vscode), `workflowEditSmoke.js`, `studioChatSmoke.js` (planner, conversation rules, per-step
   models, and the chat host with a scripted `vscode.lm`), `studioSkillsSmoke.js` (a scripted GitHub), `studioCodeStepSmoke.js`
   (a real Git repository and check, scripted tool calls), `agentMigrationSmoke.js` (agent tasks to Studio chats), `studioSharingSmoke.js` (Export and Import's requirements and checks), `studioFetchSmoke.js` (Import from a URL against a local server), `studioRecoverySmoke.js` (a code step cut short by a closed window), `studioRunsSmoke.js` (what the Runs view measures and shows), `studioRunsLiveSmoke.js` (the Runs view following a run: redraw rate, hidden, disposal, Stop), `studioEditorLiveSmoke.js` (the diagram following a run: states, earlier version, Stop, disposal) — `$V capture <label> -- node src/test/<name>`.
@@ -33,7 +33,8 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - `file.write` refuses paths outside the workspace, by text or through a symbolic link. [confirmed: test src/test/studioEngineSmoke.js]
 - `${…}` references and conditions are parsed, never evaluated as JavaScript, and cannot read the prototype. [confirmed: test src/test/studioEngineSmoke.js]
 - A waiting run resumes after a restart, from Show Workflow Runs. [confirmed: test src/test/studioCommandsSmoke.js]
-- Comparing requirements refuses a catalog with unread documents. [confirmed: test src/test/studioEngineSmoke.js]
+- A workflow file that still uses a removed requirements step is reported with "was removed in 3.15.0" and what to use instead; Run stays refused until it is replaced. [confirmed: plan 23; test src/test/studioEngineSmoke.js]
+- The only sample is release-notes (group, draft, check, a gate, file.write); Run Workflow… lists it under Sample. [confirmed: plan 23; test src/test/studioCommandsSmoke.js, src/test/studioEngineSmoke.js]
 - The editor's edits go through the text document (undo, save) and two quick edits never undo each other. [confirmed: test src/test/studioEditorUi.js]
 - Run from the editor saves first and does not run when the save fails. [confirmed: test src/test/studioEditorUi.js]
 - Cancel ends a run for good; only a waiting run continues. To pause, stop at a gate. [confirmed: user, 2026-11-09]
@@ -73,5 +74,5 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - None.
 
 ## Gotchas
-- `docs.requirements` reads a folder chosen as an input anywhere on disk, but a path written in the file must stay in the workspace.
+- A path chosen by the person as an input may be anywhere on disk, but a path written in the file (`file.write`) must stay in the workspace.
 - Live Copilot calls are scripted in tests.
