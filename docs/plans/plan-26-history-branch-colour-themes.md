@@ -1,6 +1,6 @@
 # Plan 26 — Distinct branch colours and colour themes
 
-Status: approved
+Status: implemented
 Date: 2026-12-08
 Branch: `feat/history-branch-colour-themes`
 Baseline: `main` at `7cb75e7bd65dff32a5276485bdb0b07161bb9e10` (3.15.0)
