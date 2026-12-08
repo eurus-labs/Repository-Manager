@@ -19,6 +19,7 @@
     { "files": ["src/test/studioSkillsSmoke.js"], "from": "eurus-labs/skills", "to": "example-org/skills" },
     { "files": ["src/test/uiSnapshots.js"], "from": "[\"EU\",\"EU\",\"TH\"]", "to": "[\"TU\",\"TU\",\"TH\"]" },
     { "files": ["package.json"], "from": "\"publisher\": \"repository-manager\"", "to": "\"publisher\": \"{{PUBLISHER}}\"" },
+    { "files": ["package.json"], "from": "\"package\": \"vsce package\"", "to": "\"package\": \"vsce package --no-rewrite-relative-links\"" },
     { "from": " When one session plans and another codes, write the plan with `write-plan` and hand it off with `coder-handoff`, both from the `reasoning` plugin of eurus-labs/Skills.", "to": "" },
     { "from": "https://github.com/eurus-labs/Repository-Manager/issues", "to": "{{REPO_URL}}/issues" },
     { "from": "https://github.com/eurus-labs/Repository-Manager/releases", "to": "{{REPO_URL}}/releases" },

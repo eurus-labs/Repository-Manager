@@ -120,6 +120,7 @@ try {
   assert.equal(manifest.bugs.url, `${config.REPO_URL}/issues`);
   assert.equal(manifest.homepage, `${config.REPO_URL}#readme`);
   assert.equal(manifest.publisher, 'acme-tools');
+  assert.equal(manifest.scripts.package, 'vsce package --no-rewrite-relative-links', 'packaging needs no GitHub or GitLab URL');
   assert.deepEqual(manifest.contributes.configuration.properties['repositoryManager.studio.skillSources'].default, ['acme/skills']);
   assert.ok(read(configured, 'README.md').includes(`(${config.REPO_URL}/releases)`));
   assert.ok(read(configured, 'src/studio/studioChat.ts').includes("placeHolder: 'acme/skills'"));

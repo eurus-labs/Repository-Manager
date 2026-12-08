@@ -59,6 +59,10 @@ outside the manifest.
 **Edit a templated file in `.internal/template/`, not in place:** the next apply overwrites the real file from the
 template. Files without placeholders are ordinary files.
 
+The copy has no history of its own. `npm test` runs an integration check inside a repository, so initialise one in the
+copy and commit before running it. `npm run package` there uses `vsce package --no-rewrite-relative-links`, because
+`vsce` rewrites the README's relative links only for GitHub and GitLab hosts and otherwise refuses to package.
+
 `.internal/` and `internal.config*.json` stay out of the VSIX (`.vscodeignore`), as does `scripts/`.
 
 ## Not covered
