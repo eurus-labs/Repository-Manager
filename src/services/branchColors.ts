@@ -54,29 +54,42 @@ export interface AssignInput {
 export function assignBranchTones(input: AssignInput): Record<string, number> {
   const size = Math.max(1, Math.min(MAX_TONE_COUNT, Math.floor(input.size)));
   const names = [...new Set(input.names)];
-  const result: Record<string, number> = {};
+  // Git allows `__proto__` and `constructor` as branch names, so no name-keyed plain object is written or read by
+  // key here: a Map holds the result, and the inputs are read through own properties only.
+  const result = new Map<string, number>();
   const holders = new Map<number, string[]>();
   const take = (name: string, tone: number): void => {
-    result[name] = tone;
+    result.set(name, tone);
     const list = holders.get(tone);
     if (list) { list.push(name); } else { holders.set(tone, [name]); }
   };
-  const last = (name: string): number => input.lastCommit[name] ?? 0;
-
-  for (const name of names) {
-    const tone = input.previous[name];
-    if (Number.isInteger(tone) && tone >= 1 && tone <= size) { take(name, tone); }
-  }
+  const own = (record: Readonly<Record<string, number>>, name: string): number | undefined =>
+    Object.prototype.hasOwnProperty.call(record, name) ? record[name] : undefined;
+  const last = (name: string): number => own(input.lastCommit, name) ?? 0;
 
   const rank = new Map(input.priority.map((name, index) => [name, index] as const));
-  const order = names
-    .filter(name => result[name] === undefined)
-    .sort((a, b) => {
-      const ra = rank.has(a) ? rank.get(a)! : Infinity;
-      const rb = rank.has(b) ? rank.get(b)! : Infinity;
-      if (ra !== rb) { return ra < rb ? -1 : 1; }
-      return last(b) - last(a) || (a < b ? -1 : a > b ? 1 : 0);
-    });
+  const byPriority = (a: string, b: string): number => {
+    const ra = rank.has(a) ? rank.get(a)! : Infinity;
+    const rb = rank.has(b) ? rank.get(b)! : Infinity;
+    if (ra !== rb) { return ra < rb ? -1 : 1; }
+    return last(b) - last(a) || (a < b ? -1 : a > b ? 1 : 0);
+  };
+
+  // A stored tone is kept, unless a name that chooses first holds it already and a tone is still free: that name
+  // is numbered again below, with the new ones. Only when every tone is in use do names keep sharing.
+  const taken = new Set<number>();
+  const repeats: Array<[string, number]> = [];
+  for (const name of [...names].sort(byPriority)) {
+    const tone = own(input.previous, name);
+    if (typeof tone !== 'number' || !Number.isInteger(tone) || tone < 1 || tone > size) { continue; }
+    if (taken.has(tone)) { repeats.push([name, tone]); } else { taken.add(tone); take(name, tone); }
+  }
+  let free = size - taken.size;
+  for (const [name, tone] of repeats) {
+    if (free > 0) { free -= 1; } else { take(name, tone); }
+  }
+
+  const order = names.filter(name => !result.has(name)).sort(byPriority);
 
   for (const name of order) {
     const start = hashTone(name, size);
@@ -94,7 +107,8 @@ export function assignBranchTones(input: AssignInput): Record<string, number> {
     }
     take(name, chosen);
   }
-  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  // Object.fromEntries defines own properties, so `__proto__` becomes a name like any other.
+  return Object.fromEntries([...result].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 /** What the settings ask for, after validation. */
@@ -106,30 +120,39 @@ export interface ResolvedPalette {
   colors?: string[];
   /** Entries that were not `#rrggbb`. */
   invalid: string[];
+  /** Valid colours listed again (compared without regard to case); only the first of each counts. */
+  duplicates: string[];
   /** The custom palette had too few valid colours, so Default is used. */
   fellBack: boolean;
 }
 
 export function resolvePalette(theme: unknown, customColors: unknown): ResolvedPalette {
   const wanted: ColorTheme = COLOR_THEMES.includes(theme as ColorTheme) ? theme as ColorTheme : 'default';
-  if (wanted !== 'custom') { return { theme: wanted, size: BUILTIN_TONE_COUNT, invalid: [], fellBack: false }; }
+  if (wanted !== 'custom') { return { theme: wanted, size: BUILTIN_TONE_COUNT, invalid: [], duplicates: [], fellBack: false }; }
   const list: unknown[] = Array.isArray(customColors) ? customColors : [];
   const colors: string[] = [];
   const invalid: string[] = [];
+  const duplicates: string[] = [];
   list.forEach(entry => {
-    if (typeof entry === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry)) { colors.push(entry.toLowerCase()); } else { invalid.push(String(entry)); }
+    if (typeof entry === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry)) {
+      // A colour listed twice would give two tones that look alike, so only its first place counts.
+      if (colors.includes(entry.toLowerCase())) { duplicates.push(entry); } else { colors.push(entry.toLowerCase()); }
+    } else { invalid.push(String(entry)); }
   });
   // Entries past the 32nd are dropped, not reported: the tones run out before the list does.
   const used = colors.slice(0, MAX_TONE_COUNT);
-  if (used.length < MIN_CUSTOM_COLORS) { return { theme: 'default', size: BUILTIN_TONE_COUNT, invalid, fellBack: true }; }
-  return { theme: 'custom', size: used.length, colors: used, invalid, fellBack: false };
+  if (used.length < MIN_CUSTOM_COLORS) { return { theme: 'default', size: BUILTIN_TONE_COUNT, invalid, duplicates, fellBack: true }; }
+  return { theme: 'custom', size: used.length, colors: used, invalid, duplicates, fellBack: false };
 }
 
 /** The warning for a palette that needed changing, or '' when it was fine. */
 export function paletteWarning(palette: ResolvedPalette): string {
-  if (!palette.invalid.length && !palette.fellBack) { return ''; }
-  const names = palette.invalid.map(entry => `"${entry}"`).join(', ');
-  const dropped = palette.invalid.length ? `Branch colours: ignored ${names} (use #rrggbb).` : 'Branch colours:';
+  if (!palette.invalid.length && !palette.duplicates.length && !palette.fellBack) { return ''; }
+  const quote = (list: string[]): string => list.map(entry => `"${entry}"`).join(', ');
+  const parts: string[] = [];
+  if (palette.invalid.length) { parts.push(`ignored ${quote(palette.invalid)} (use #rrggbb)`); }
+  if (palette.duplicates.length) { parts.push(`${quote(palette.duplicates)} repeated (each colour counts once)`); }
+  const dropped = parts.length ? `Branch colours: ${parts.join('; ')}.` : 'Branch colours:';
   return palette.fellBack
     ? `${dropped} A custom palette needs at least ${MIN_CUSTOM_COLORS} valid colours, so the Default theme is used.`
     : dropped;
@@ -137,7 +160,8 @@ export function paletteWarning(palette: ResolvedPalette): string {
 
 /** The palette as the page needs it. */
 export interface BranchPaletteMessage { theme: ColorTheme; colors?: string[] }
-export interface BranchColorsPayload { branchTones: Record<string, number>; toneCount: number; branchPalette: BranchPaletteMessage }
+/** `paletteVersion` grows with every change of the palette, so a page can tell a reply that was read before a change from the change itself. */
+export interface BranchColorsPayload { branchTones: Record<string, number>; toneCount: number; branchPalette: BranchPaletteMessage; paletteVersion: number }
 
 function paletteMessage(palette: ResolvedPalette): BranchPaletteMessage {
   return palette.colors ? { theme: palette.theme, colors: palette.colors } : { theme: palette.theme };
@@ -164,7 +188,7 @@ export async function listBranchRefs(git: GitCommandService, repositoryRoot: str
     repositoryRoot,
     BRANCH_COLORS_TIMEOUT_MS
   );
-  const lastCommit: Record<string, number> = {};
+  const lastCommit: Record<string, number> = Object.create(null); // no prototype: a branch may be called `__proto__`
   let current = '';
   for (const line of output.split('\n')) {
     const [head, ref, date] = line.split('\0');
@@ -195,6 +219,8 @@ export class BranchColorService {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly known = new Set<string>();
   private warned = '';
+  private seenPalette = '';
+  private version = 0;
 
   constructor(
     private readonly git: GitCommandService,
@@ -207,6 +233,8 @@ export class BranchColorService {
   palette(): ResolvedPalette {
     const { theme, customColors } = this.settings();
     const palette = resolvePalette(theme, customColors);
+    const seen = JSON.stringify(paletteMessage(palette));
+    if (seen !== this.seenPalette) { this.seenPalette = seen; this.version += 1; }
     const message = paletteWarning(palette);
     if (message !== this.warned) {
       this.warned = message;
@@ -233,18 +261,20 @@ export class BranchColorService {
   /** What the page needs to colour one repository: the palette and that repository's branch tones. */
   async payloadFor(repositoryPath: string): Promise<BranchColorsPayload> {
     const palette = this.palette();
+    const paletteVersion = this.version; // taken before the branches are read: a change meanwhile makes this reply the older one
     const { tones, size } = await this.tonesFor(repositoryPath, palette);
-    return { branchTones: tones, toneCount: size, branchPalette: paletteMessage(palette) };
+    return { branchTones: tones, toneCount: size, branchPalette: paletteMessage(palette), paletteVersion };
   }
 
   /** The palette and every known repository's tones, after a setting changed. */
-  async changedPayload(): Promise<{ branchPalette: BranchPaletteMessage; toneCount: number; maps: Record<string, Record<string, number>> }> {
+  async changedPayload(): Promise<{ branchPalette: BranchPaletteMessage; toneCount: number; paletteVersion: number; maps: Record<string, Record<string, number>> }> {
     const palette = this.palette();
+    const paletteVersion = this.version;
     const maps: Record<string, Record<string, number>> = {};
     for (const repositoryPath of this.knownRepositories()) {
       try { maps[repositoryPath] = (await this.tonesFor(repositoryPath, palette)).tones; } catch { /* that repository keeps its tones */ }
     }
-    return { branchPalette: paletteMessage(palette), toneCount: palette.size, maps };
+    return { branchPalette: paletteMessage(palette), toneCount: palette.size, paletteVersion, maps };
   }
 
   private async assign(root: string, key: string, palette: ResolvedPalette): Promise<BranchTones> {

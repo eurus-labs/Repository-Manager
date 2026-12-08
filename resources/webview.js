@@ -2472,7 +2472,18 @@
   }
 
   // A history page's palette and tones. A page without them (an older host, a failed read) keeps the hash tones.
+  // A reply read before a palette change must not undo the change: the host numbers each palette (paletteVersion) and the
+  // page keeps the newest it has applied. A payload without a number (an older host) is always applied.
+  let appliedPaletteVersion = 0;
+  function isStalePalette(payload) {
+    if (!Number.isInteger(payload.paletteVersion)) return false;
+    if (payload.paletteVersion < appliedPaletteVersion) return true;
+    appliedPaletteVersion = payload.paletteVersion;
+    return false;
+  }
+
   function applyBranchColors(payload) {
+    if (isStalePalette(payload)) return; // its commits are still shown; they take the tones the page has
     if (payload.branchPalette) applyBranchPalette(payload.branchPalette);
     if (payload.branchTones) window.RepositoryHistoryGraph.setBranchTones(payload.branchTones, payload.toneCount);
   }
@@ -2503,7 +2514,7 @@
 
   // A colour setting changed. The same number of colours only changes how they look (CSS); another number gives new tones.
   function branchColorsChanged(payload) {
-    if (!payload || !payload.branchPalette) return;
+    if (!payload || !payload.branchPalette || isStalePalette(payload)) return;
     applyBranchPalette(payload.branchPalette);
     const maps = payload.maps || {};
     const sizeChanged = Number.isInteger(payload.toneCount) && payload.toneCount !== window.RepositoryHistoryGraph.getToneCount();
@@ -2511,7 +2522,10 @@
     if (!sizeChanged) return;
     redrawLoadedHistory();
     // The commit details drew their labels and chips with the old tones.
-    if (selectedDashboardCommit && selectedDashboardCommit !== WORKING_TREE && !comparisonBaseHash) loadParentCommitDetail(selectedDashboardCommit);
+    if (selectedDashboardCommit && selectedDashboardCommit !== WORKING_TREE) {
+      if (comparisonBaseHash) loadComparison(comparisonBaseHash, selectedDashboardCommit, comparisonSource, comparisonLabels);
+      else loadParentCommitDetail(selectedDashboardCommit);
+    }
   }
 
   function renderHistoryPage(payload) {

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Colour themes for the history graph, and your own palette.** The new setting `repositoryManager.history.colorTheme` chooses Default (now 16 colours), Pastel or Vivid, each with a light and a dark variant; VS Code's high-contrast themes use Vivid. With `custom`, `repositoryManager.history.customColors` takes 2 to 32 colours (`#rrggbb`). A change shows in the open graph at once. Colours that are not `#rrggbb`, or too faint against the editor background (below 3:1), are reported in one warning.
+- **Colour themes for the history graph, and your own palette.** The new setting `repositoryManager.history.colorTheme` chooses Default (now 16 colours), Pastel or Vivid, each with a light and a dark variant; VS Code's high-contrast themes use Vivid. With `custom`, `repositoryManager.history.customColors` takes 2 to 32 different colours (`#rrggbb`). A change shows in the open graph at once. Colours that are not `#rrggbb`, repeated, or too faint against the editor background (below 3:1), are reported in one warning.
 
 ### Changed
 

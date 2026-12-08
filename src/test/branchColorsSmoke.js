@@ -93,6 +93,41 @@ const COLLIDING = [['main', 'feature/ahead'], ['feature/y', 'fix/y']];
   assert.deepEqual(assignBranchTones({ names, previous: {}, size: 16, lastCommit, priority: [] }), assignBranchTones({ names, previous: {}, size: 16, lastCommit, priority: [] }));
 }
 
+// c2) A palette that grows again: branches that shared a tone while it was small get their own, the higher-priority holder keeps it.
+{
+  const names = Array.from({ length: 12 }, (_, index) => `branch-${index}`);
+  const small = assignBranchTones({ names, previous: {}, size: 5, lastCommit: {}, priority: [] });
+  assert.ok(!distinct(small), 'twelve branches cannot have five distinct tones');
+  const grown = assignBranchTones({ names, previous: small, size: 16, lastCommit: {}, priority: [] });
+  assert.ok(distinct(grown), `branches kept sharing tones after the palette grew: ${JSON.stringify(grown)}`);
+  const shared = assignBranchTones({ names: ['p', 'q', 'r'], previous: { p: 3, q: 3, r: 3 }, size: 16, lastCommit: { p: 9, q: 1, r: 5 }, priority: ['q'] });
+  assert.equal(shared.q, 3, 'the priority holder lost the shared tone');
+  assert.ok(distinct(shared));
+  const recent = assignBranchTones({ names: ['p', 'q', 'r'], previous: { p: 3, q: 3, r: 3 }, size: 16, lastCommit: { p: 1, q: 1, r: 5 }, priority: [] });
+  assert.equal(recent.r, 3, 'the most recently committed branch did not keep the shared tone');
+  // Still exhausted (17 names, 16 tones): the stored sharing stays.
+  const seventeen = Array.from({ length: 17 }, (_, index) => `x-${index}`);
+  const stored = Object.fromEntries(seventeen.map((name, index) => [name, (index % 16) + 1]));
+  assert.deepEqual(assignBranchTones({ names: seventeen, previous: stored, size: 16, lastCommit: {}, priority: [] }), stored, 'a stored tone moved although every tone was held');
+}
+
+// c3) Names that are also Object.prototype members: each gets its own tone, and the stored state reads back.
+{
+  const names = ['f', '__proto__', 'constructor', 'toString', 'hasOwnProperty'];
+  const map = assign(names);
+  assert.deepEqual(Object.keys(map).sort(), [...names].sort(), 'a name was lost from the assignment');
+  assert.ok(distinct(map), `names share a tone: ${JSON.stringify(map)}`);
+  assert.ok(names.every(name => Number.isInteger(Object.getOwnPropertyDescriptor(map, name)?.value)), 'a name has no own tone');
+  const stored = JSON.parse(JSON.stringify(map));
+  assert.ok(Object.prototype.hasOwnProperty.call(stored, '__proto__'), 'the stored JSON lost __proto__');
+  const again = assignBranchTones({ names, previous: stored, size: 16, lastCommit: Object.fromEntries([['__proto__', 5], ['constructor', 7]]), priority: [] });
+  assert.equal(JSON.stringify(again), JSON.stringify(map), 'the stored tones were not kept');
+  // A priority or last-commit date on those names does not break the order.
+  const ordered = assign(names, { priority: ['__proto__'], lastCommit: Object.fromEntries([['constructor', 9]]) });
+  assert.ok(distinct(ordered));
+  assert.equal(ordered['__proto__'], hashTone('__proto__', 16));
+}
+
 // d) Size change: 16 to 5 (custom) keeps tones 1 to 5 and drops the rest; another theme at the same size changes nothing.
 {
   const names = Array.from({ length: 16 }, (_, index) => `branch-${index}`);
@@ -118,7 +153,7 @@ const COLLIDING = [['main', 'feature/ahead'], ['feature/y', 'fix/y']];
 
 // f) Palette validation and its warnings.
 {
-  assert.deepEqual(resolvePalette('pastel', []), { theme: 'pastel', size: 16, invalid: [], fellBack: false });
+  assert.deepEqual(resolvePalette('pastel', []), { theme: 'pastel', size: 16, invalid: [], duplicates: [], fellBack: false });
   assert.equal(resolvePalette('nonsense', []).theme, 'default');
   const mixed = resolvePalette('custom', ['#112233', 'red', '#12345', '#AABBCC', 7, '#abcdeg']);
   assert.deepEqual(mixed.colors, ['#112233', '#aabbcc']);
@@ -126,6 +161,20 @@ const COLLIDING = [['main', 'feature/ahead'], ['feature/y', 'fix/y']];
   assert.equal(mixed.size, 2);
   const warning = paletteWarning(mixed);
   assert.ok(warning.includes('"red"') && warning.includes('"#12345"') && warning.includes('"#abcdeg"'), warning);
+  // The same colour twice (any case) counts once: the repeat is reported and does not add a tone.
+  const repeated = resolvePalette('custom', ['#112233', '#112233', '#AABBCC', '#aabbcc', '#445566']);
+  assert.deepEqual(repeated.colors, ['#112233', '#aabbcc', '#445566']);
+  assert.equal(repeated.size, 3, 'a repeated colour counted toward the size');
+  assert.equal(repeated.fellBack, false);
+  assert.deepEqual(repeated.invalid, []);
+  assert.ok(/repeated/.test(paletteWarning(repeated)) && paletteWarning(repeated).includes('"#112233"') && paletteWarning(repeated).includes('"#aabbcc"'), paletteWarning(repeated));
+  const onlyRepeats = resolvePalette('custom', ['#112233', '#112233', '#112233']);
+  assert.equal(onlyRepeats.fellBack, true, 'one distinct colour did not fall back to Default');
+  assert.equal(onlyRepeats.theme, 'default');
+  assert.equal(onlyRepeats.size, 16);
+  assert.ok(/repeated/.test(paletteWarning(onlyRepeats)) && /at least 2/.test(paletteWarning(onlyRepeats)));
+  const both = paletteWarning(resolvePalette('custom', ['#112233', 'red', '#112233', '#445566']));
+  assert.ok(both.includes('"red"') && /repeated/.test(both) && both.includes('#rrggbb'), both);
   const one = resolvePalette('custom', ['#112233']);
   assert.equal(one.theme, 'default');
   assert.equal(one.fellBack, true);
@@ -287,6 +336,31 @@ async function main() {
     const warm = Number(process.hrtime.bigint() - again500) / 1e6;
     assert.ok(elapsed < 3000, `500 branches took ${elapsed} ms`);
     console.log(`500 branches: first assignment ${elapsed.toFixed(0)} ms, second (stored) ${warm.toFixed(0)} ms, 1 git process each`);
+
+    // Branches called like Object.prototype members: each has its own tone, stored and read back (finding 5), and the
+    // palette's version grows only when the palette changes (finding 3).
+    const odd = path.join(base, 'odd');
+    fs.mkdirSync(odd);
+    git(odd, 'init', '-q', '-b', 'f');
+    git(odd, 'commit', '-q', '--allow-empty', '-m', 'root');
+    for (const name of ['__proto__', 'constructor']) git(odd, 'branch', name);
+    const oddState = memento();
+    let oddSettings = { theme: 'default', customColors: [] };
+    const oddService = new BranchColorService(new GitCommandService(odd), oddState, () => oddSettings);
+    const oddFirst = (await oddService.payloadFor('.'));
+    assert.deepEqual(Object.keys(oddFirst.branchTones).sort(), ['__proto__', 'constructor', 'f']);
+    assert.ok(distinct(oddFirst.branchTones), `odd names share a tone: ${JSON.stringify(oddFirst.branchTones)}`);
+    const storedOdd = [...oddState.store.values()][0];
+    const storedTones = Object.values(storedOdd)[0].tones;
+    assert.ok(Object.prototype.hasOwnProperty.call(storedTones, '__proto__'), 'the stored state lost __proto__');
+    const oddAgain = await new BranchColorService(new GitCommandService(odd), oddState, () => oddSettings).payloadFor('.');
+    assert.equal(JSON.stringify(oddAgain.branchTones), JSON.stringify(oddFirst.branchTones), 'the stored tones were not read back');
+    assert.equal(oddState.writes, 1, 'reading the stored state back wrote again');
+    assert.equal(oddFirst.paletteVersion, (await oddService.payloadFor('.')).paletteVersion, 'the version moved without a change');
+    oddSettings = { theme: 'custom', customColors: ['#112233', '#445566'] };
+    const oddChanged = await oddService.changedPayload();
+    assert.ok(oddChanged.paletteVersion > oddFirst.paletteVersion, 'a palette change did not raise the version');
+    assert.equal((await oddService.payloadFor('.')).paletteVersion, oddChanged.paletteVersion);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

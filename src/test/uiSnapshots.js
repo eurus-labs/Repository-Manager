@@ -3877,9 +3877,9 @@ async function main() {
         await page.waitForFunction(() => window.__colorSent.length > 0);
         return page;
       };
-      const show = async (page, names, palette, tones, count) => {
-        await page.evaluate(({ names: list, palette: choice, tones: map, count: size }) => window.__colorReply({ commits: window.__colorCommits(list), branchPalette: choice, branchTones: map, toneCount: size }),
-          { names, palette, tones, count });
+      const show = async (page, names, palette, tones, count, version) => {
+        await page.evaluate(({ names: list, palette: choice, tones: map, count: size, version: number }) => window.__colorReply({ commits: window.__colorCommits(list), branchPalette: choice, branchTones: map, toneCount: size, paletteVersion: number }),
+          { names, palette, tones, count, version });
         await page.locator('.history-row', { hasText: `work on ${names[names.length - 1]}` }).waitFor();
       };
       const labelColors = page => page.evaluate(() => Array.from(document.querySelectorAll('.history-row .history-ref.ref-tone')).map(label => ({
@@ -3959,6 +3959,62 @@ async function main() {
         await page.waitForFunction(() => !document.querySelector('.history-ref.graph-lane-6, .history-ref.graph-lane-32'));
         const after = await labelColors(page);
         assert.ok(after.length >= 1 && after.every(item => Number(item.lane.replace('graph-lane-', '')) <= 5), 'a label kept a tone above 5');
+        await page.close();
+      }
+
+      // A history reply read before a palette change must not undo the change (the host numbers each palette).
+      {
+        const page = await colorPage(1100);
+        const repositoryPath = await repoOf(page);
+        const five = ['#3cc7a6', '#a48bf0', '#8ba7f0', '#f07178', '#d48fd5'];
+        const fiveTones = assignBranchTones({ names: branchNames, previous: {}, size: 5, lastCommit: {}, priority: ['main'] });
+        // The request is pending (colorPage sent it); the palette changes; then the old reply arrives with the old palette.
+        await page.evaluate(payload => window.postMessage({ type: 'branchColorsChanged', payload }, '*'),
+          { branchPalette: { theme: 'custom', colors: five }, toneCount: 5, paletteVersion: 2, maps: { [repositoryPath]: fiveTones } });
+        await page.waitForFunction(() => window.RepositoryHistoryGraph.getToneCount() === 5);
+        await page.evaluate(({ list, map }) => window.__colorReply({ commits: window.__colorCommits(list), branchPalette: { theme: 'default' }, branchTones: map, toneCount: 16, paletteVersion: 1 }),
+          { list: branchNames, map: toneMap });
+        await page.locator('.history-row', { hasText: `work on ${branchNames[branchNames.length - 1]}` }).waitFor();
+        const kept = await page.evaluate(() => ({ theme: document.body.getAttribute('data-graph-theme'), count: window.RepositoryHistoryGraph.getToneCount() }));
+        assert.deepEqual(kept, { theme: 'custom', count: 5 }, 'a late reply undid the palette change');
+        const lanes = (await labelColors(page)).map(item => Number(item.lane.replace('graph-lane-', '')));
+        assert.equal(lanes.length, branchNames.length, 'the late reply\'s commits were not shown');
+        assert.ok(lanes.every(tone => tone >= 1 && tone <= 5), `a label has a tone above 5: ${lanes}`);
+        // A reply from after the change, or without a number, is applied as before.
+        await page.evaluate(() => document.getElementById('dashboardIncludeRemotes').click());
+        await page.waitForFunction(() => window.__colorSent.length > 1);
+        await page.evaluate(({ list, map }) => window.__colorReply({ commits: window.__colorCommits(list), branchPalette: { theme: 'default' }, branchTones: map, toneCount: 16, paletteVersion: 3 }),
+          { list: branchNames, map: toneMap });
+        await page.waitForFunction(() => window.RepositoryHistoryGraph.getToneCount() === 16);
+        await page.close();
+      }
+
+      // With a comparison selected, a change of the number of colours loads the comparison's details again (their labels and chips use the tones).
+      {
+        const page = await colorPage(1100);
+        await page.evaluate(() => {
+          const toHost = window.__postToHost;
+          window.__detailRequests = [];
+          window.__postToHost = message => {
+            if (message.type === 'getCommitDetail') { window.__detailRequests.push(message.payload); return Promise.resolve(); }
+            return toHost(message);
+          };
+        });
+        await show(page, branchNames, { theme: 'default' }, toneMap, 16, 1);
+        const rows = page.locator('.history-row');
+        const [olderHash, newerHash] = [await rows.nth(1).getAttribute('data-commit'), await rows.nth(0).getAttribute('data-commit')];
+        await rows.nth(1).click({ modifiers: ['Control'] });
+        await rows.nth(0).click({ modifiers: ['Shift'] });
+        await page.waitForFunction(() => window.__detailRequests.some(request => request.baseRevision));
+        const before = await page.evaluate(() => window.__detailRequests.length);
+        const five = ['#3cc7a6', '#a48bf0', '#8ba7f0', '#f07178', '#d48fd5'];
+        const fiveTones = assignBranchTones({ names: branchNames, previous: toneMap, size: 5, lastCommit: {}, priority: ['main'] });
+        await page.evaluate(payload => window.postMessage({ type: 'branchColorsChanged', payload }, '*'),
+          { branchPalette: { theme: 'custom', colors: five }, toneCount: 5, paletteVersion: 2, maps: { [await repoOf(page)]: fiveTones } });
+        await page.waitForFunction(count => window.__detailRequests.length > count, before);
+        const again = await page.evaluate(count => window.__detailRequests.slice(count), before);
+        assert.ok(again.some(request => request.baseRevision === olderHash && request.commitHash === newerHash),
+          `the comparison's details were not requested again: ${JSON.stringify(again)}`);
         await page.close();
       }
 
