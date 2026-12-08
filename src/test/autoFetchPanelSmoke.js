@@ -28,7 +28,8 @@ const timingLines = [];
 const noopEvent = () => ({ dispose() {} });
 const fakeVscode = {
   ViewColumn: { One: 1 },
-  Uri: { joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts), toString() { return this.fsPath; } }) },
+  RelativePattern: class { constructor(baseUri, pattern) { this.base = baseUri.fsPath; this.pattern = pattern; } },
+  Uri: { file: fsPath => ({ scheme: 'file', fsPath }), joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts), toString() { return this.fsPath; } }) },
   window: {
     activeTextEditor: undefined,
     createOutputChannel: () => ({ appendLine: line => timingLines.push(line) }),
@@ -183,6 +184,20 @@ async function main() {
     assert.equal(posted.find(message => message.type === 'branchUpdateResult').payload.update, 'local-only');
     assert.equal(git(local, 'branch', '-r').includes('origin/x'), false, 'the stale origin/x is still there');
     assert.equal(git(local, 'symbolic-ref', '--short', 'HEAD'), 'x');
+
+    // Linked worktrees share the parent's remotes: one fetch cycle with a parent and two worktrees
+    // fetches once, not three times.
+    git(local, 'worktree', 'add', '-q', '../af-wt1', '-b', 'af1');
+    git(local, 'worktree', 'add', '-q', '../af-wt2', '-b', 'af2');
+    const fetched = [];
+    const countingFetch = panel._gitOps.fetchInBackground.bind(panel._gitOps);
+    panel._gitOps.fetchInBackground = async repositoryPath => { fetched.push(repositoryPath); return countingFetch(repositoryPath); };
+    posted.length = 0;
+    panel._lastAutoFetch = 1;
+    viewStateListener();
+    await waitFor(() => fetched.length > 0 && !panel._autoFetchRun);
+    assert.deepEqual(posted.find(message => message.type === 'updateSubmodules').payload.submodules.map(item => item.path), ['.', '../af-wt1', '../af-wt2']);
+    assert.deepEqual(fetched, ['.']);
 
     RepositoryManagerPanel.currentPanel.dispose();
     console.log('Auto fetch panel smoke passed');
