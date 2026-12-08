@@ -87,7 +87,8 @@ export class BranchService {
         }
 
         const isCurrent = trimmed.startsWith('*');
-        const branchName = trimmed.replace(/^\*\s*/, '').trim();
+        // `*` marks the current branch, `+` a branch checked out in another linked worktree.
+        const branchName = trimmed.replace(/^[*+]\s*/, '').trim();
         const isRemote = branchName.startsWith('remotes/origin/') || branchName.startsWith('origin/');
         const cleanName = branchName
           .replace(/^remotes\/origin\//, '')

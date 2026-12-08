@@ -58,8 +58,10 @@ export class CommitService {
 
   async getWorkingTreeChanges(repositoryPath: string): Promise<WorkingTreeChange[]> {
     const repositoryRoot = this.gitCmd.resolveRepositoryPath(repositoryPath);
+    // The workspace's own repository does not list the linked worktrees inside it as untracked folders.
+    const excludes = repositoryRoot === this.gitCmd.resolveRepositoryPath('.') ? this.gitCmd.worktreeExcludes() : [];
     const output = await this.gitCmd.execGitRaw(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...(excludes.length ? ['--', '.', ...excludes] : [])],
       repositoryRoot,
       10000
     );

@@ -49,7 +49,7 @@ function renderModals(repositories: RepositoryInfo[]): string {
           <div class="form-group">
             <label class="form-label">Repositories</label>
             <div id="repositoryCheckboxes" class="branch-repository-list">
-              ${repositories.map(repository => `
+              ${repositories.filter(repository => !repository.worktree).map(repository => `
                 <label class="branch-repository-row">
                   <input type="checkbox" class="branch-repository" value="${escapeHtml(repository.path)}" ${repository.status === 'conflict' ? 'disabled' : 'checked'}>
                   <strong>${escapeHtml(repository.name)}</strong>

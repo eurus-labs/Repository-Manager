@@ -12,11 +12,13 @@ import {
   GitCommandService,
   BranchService,
   SubmoduleService,
+  WorktreeService,
   CommitService,
   HistoryService,
   DiffService,
   ReferenceService
 } from './services';
+import { LinkedWorktree } from './services/worktreeService';
 import { HistoryAction, HistoryActionService } from './services/historyActionService';
 import { ContainingBranch, listContainingBranches } from './services/containingBranches';
 import { recordUsage } from './services/usageLog';
@@ -46,6 +48,8 @@ export class GitOperations {
   private gitCmd: GitCommandService;
   private branchService: BranchService;
   private submoduleService: SubmoduleService;
+  private worktreeService: WorktreeService;
+  private knownWorktrees: LinkedWorktree[] = [];
   private commitService: CommitService;
   private historyService: HistoryService;
   private diffService: DiffService;
@@ -59,6 +63,7 @@ export class GitOperations {
     this.gitCmd = new GitCommandService(workspaceRoot);
     this.branchService = new BranchService(this.gitCmd);
     this.submoduleService = new SubmoduleService(this.gitCmd);
+    this.worktreeService = new WorktreeService(this.gitCmd, this.submoduleService);
     this.commitService = new CommitService(this.gitCmd);
     this.historyService = new HistoryService(this.gitCmd);
     this.diffService = new DiffService(this.gitCmd);
@@ -85,6 +90,41 @@ export class GitOperations {
    */
   async getParentRepoInfo(): Promise<SubmoduleInfo | null> {
     return this.submoduleService.getParentRepoInfo();
+  }
+
+  /**
+   * The linked worktrees of the workspace's repository, read now. Their paths become the only
+   * folders outside the workspace that repository paths may name, and the workspace's own
+   * repository stops listing the ones inside it.
+   */
+  async refreshWorktrees(): Promise<LinkedWorktree[]> {
+    const worktrees = await this.worktreeService.list();
+    this.gitCmd.setLinkedWorktrees(worktrees.map(worktree => worktree.path));
+    this.knownWorktrees = worktrees;
+    return worktrees;
+  }
+
+  /** Branch and changes of each linked worktree (a listing is made first). */
+  async getWorktrees(): Promise<SubmoduleInfo[]> {
+    return this.worktreeService.describe(await this.refreshWorktrees());
+  }
+
+  /** The folders of the linked worktrees as last listed, and their Git directories, to watch. */
+  getWorktreeFolders(): LinkedWorktree[] {
+    return this.knownWorktrees;
+  }
+
+  /**
+   * Every repository the dashboard lists: the parent, its submodules, then its linked worktrees.
+   * The worktrees are listed first, so the parent's own status leaves out the ones inside it.
+   */
+  async listRepositories(): Promise<SubmoduleInfo[]> {
+    const worktrees = await this.refreshWorktrees();
+    // One after the other, as before: each group reads at most four repositories at a time.
+    const parent = await this.submoduleService.getParentRepoInfo();
+    const submodules = await this.submoduleService.getSubmodules();
+    const linked = await this.worktreeService.describe(worktrees);
+    return parent ? [parent, ...submodules, ...linked] : [...submodules, ...linked];
   }
 
   /**
@@ -293,7 +333,13 @@ export class GitOperations {
 
   // ==================== Commit Methods ====================
 
+  /** The workspace's own repository hides the worktrees inside it: read them before it is read. */
+  private async syncWorktreesFor(repositoryPath: string): Promise<void> {
+    if (!repositoryPath || repositoryPath === '.') { await this.refreshWorktrees(); }
+  }
+
   async getWorkingTreeChanges(repositoryPath: string): Promise<WorkingTreeChange[]> {
+    await this.syncWorktreesFor(repositoryPath);
     return this.commitService.getWorkingTreeChanges(repositoryPath);
   }
 
@@ -309,6 +355,7 @@ export class GitOperations {
   }
 
   async commitFiles(repositoryPath: string, filePaths: string[], message: string, partial?: PartialStagedChoice): Promise<CommandResult> {
+    await this.syncWorktreesFor(repositoryPath);
     return this.commitService.commitFiles(repositoryPath, filePaths, message, partial);
   }
 
@@ -398,10 +445,12 @@ export class GitOperations {
 
   /** What discarding these uncommitted changes (all of them when `paths` is undefined) would do. */
   async planDiscard(repositoryPath: string, paths?: string[]): Promise<DiscardPlan> {
+    await this.syncWorktreesFor(repositoryPath);
     return this.discardService.plan(repositoryPath, paths);
   }
 
   async discardChanges(repositoryPath: string, paths?: string[]): Promise<CommandResult> {
+    await this.syncWorktreesFor(repositoryPath);
     return this.discardService.discard(repositoryPath, paths);
   }
 

@@ -13,12 +13,12 @@ import * as path from 'path';
 import { GitCommandService } from './gitCommandService';
 
 /** The ignored subset of `paths` (absolute). Throws when Git cannot answer: the caller refreshes. */
-export async function ignoredPaths(paths: string[], workspaceRoot: string, timeoutMs = 10000): Promise<Set<string>> {
+export async function ignoredPaths(paths: string[], workspaceRoot: string, timeoutMs = 10000, extraRoots: string[] = []): Promise<Set<string>> {
   const byRoot = new Map<string, string[]>();
   const rootOf = new Map<string, string | undefined>();
   for (const file of paths) {
     const dir = path.dirname(file);
-    if (!rootOf.has(dir)) { rootOf.set(dir, repositoryRoot(dir, workspaceRoot)); }
+    if (!rootOf.has(dir)) { rootOf.set(dir, repositoryRoot(dir, [workspaceRoot, ...extraRoots])); }
     const root = rootOf.get(dir);
     if (!root) { throw new Error(`Not in a repository: ${file}`); }
     const group = byRoot.get(root);
@@ -35,9 +35,11 @@ export async function ignoredPaths(paths: string[], workspaceRoot: string, timeo
   return ignored;
 }
 
-/** The nearest folder at or above `dir`, inside the workspace, with a `.git` (a repository or a submodule). */
-function repositoryRoot(dir: string, workspaceRoot: string): string | undefined {
-  const top = path.resolve(workspaceRoot);
+/** The nearest folder at or above `dir`, inside the workspace or a listed worktree, with a `.git` (a repository or a submodule). */
+function repositoryRoot(dir: string, tops: string[]): string | undefined {
+  // The workspace, or a linked worktree outside it (its own `.git` file marks it).
+  const top = tops.map(item => path.resolve(item)).find(item => !path.relative(item, path.resolve(dir)).startsWith('..'));
+  if (!top) { return undefined; }
   for (let current = path.resolve(dir); ; current = path.dirname(current)) {
     if (path.relative(top, current).startsWith('..')) { return undefined; }
     if (existsSync(path.join(current, '.git'))) { return current; }
