@@ -16,5 +16,6 @@ AGENTS.md
 .claude/**
 .verify/**
 scripts/**
+docs/internal-version.md
 .internal/**
 internal.config*.json

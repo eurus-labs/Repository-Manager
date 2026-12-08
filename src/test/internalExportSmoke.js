@@ -68,13 +68,21 @@ function leaks(dir) {
 
 try {
   // ---- A clone of the working tree: tracked and new files, indexed, never committed.
-  const listed = childProcess.execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  // Tracked files plus untracked-but-not-ignored regular files. Git lists an untracked nested
+  // repository or worktree as one directory entry ("dir/"); lstat skips it and any symlink.
+  const list = args => childProcess.execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const listed = [...new Set([...list(['ls-files', '-z']), ...list(['ls-files', '-o', '--exclude-standard', '-z'])])];
+  let copied = 0;
   for (const file of listed) {
     const from = path.join(root, file);
-    if (!fs.existsSync(from)) continue;
+    let stat;
+    try { stat = fs.lstatSync(from); } catch { continue; } // deleted but still tracked
+    if (!stat.isFile()) continue;
     fs.mkdirSync(path.dirname(path.join(clone, file)), { recursive: true });
     fs.copyFileSync(from, path.join(clone, file));
+    copied++;
   }
+  assert.ok(copied > 0 && fs.existsSync(path.join(clone, 'package.json')), 'the clone holds the working tree files');
   childProcess.execFileSync('git', ['init', '-q'], { cwd: clone });
   childProcess.execFileSync('git', ['add', '-A'], { cwd: clone });
   assert.ok(fs.existsSync(exportScript), 'the clone holds the export script');
