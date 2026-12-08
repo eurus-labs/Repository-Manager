@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to internal.config.json, fill in the values, then run: node scripts/internal/apply.js. SKILLS_REPO and PUBLISHER may stay empty.",
+  "ORG": "acme",
+  "REPO_URL": "https://git.acme.test/tools/repository-manager",
+  "SKILLS_REPO": "acme/skills",
+  "PUBLISHER": ""
+}
