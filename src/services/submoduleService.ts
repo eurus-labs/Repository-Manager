@@ -32,12 +32,14 @@ export class SubmoduleService {
    * (`status --porcelain=v2 --branch`), instead of one process per question. Ahead/behind come
    * from the upstream; a branch without one falls back to the same-named branch on origin.
    */
-  private async readState(cwd: string, ignoreSubmoduleContent: boolean): Promise<{ commit: string; branch: string; detached: boolean;
+  async readState(cwd: string, ignoreSubmoduleContent: boolean, excludes: string[] = []): Promise<{ commit: string; branch: string; detached: boolean;
     hasChanges: boolean; changeCounts: ChangeCounts; ahead: number; behind: number }> {
     // Every untracked file, not one entry per new folder, so the counts are per file.
     const args = ['status', '--porcelain=v2', '--branch', '--untracked-files=all'];
     // A parent lists a submodule with new commits, but not edits inside it: each submodule reports those itself.
     if (ignoreSubmoduleContent) { args.push('--ignore-submodules=dirty'); }
+    // The parent does not list the linked worktrees inside it: each has its own row.
+    if (excludes.length) { args.push('--', '.', ...excludes); }
     const lines = (await this.gitCmd.execGitRaw(args, cwd)).split('\n');
     const header = (key: string) => lines.find(line => line.startsWith(`# branch.${key} `))?.slice(`# branch.${key} `.length).trim() || '';
     const oid = header('oid');
@@ -69,7 +71,7 @@ export class SubmoduleService {
     // a timeout) must not make the parent disappear; its state is then just unknown.
     const [isRepository, state, remoteUrl] = await Promise.all([
       this.gitCmd.execGit(['rev-parse', '--git-dir']).then(() => true, () => false),
-      this.readState(workspaceRoot, true).catch(() => null),
+      this.readState(workspaceRoot, true, this.gitCmd.worktreeExcludes()).catch(() => null),
       this.gitCmd.execGit(['remote', 'get-url', 'origin']).catch(() => '')
     ]);
     if (!isRepository) { return null; }

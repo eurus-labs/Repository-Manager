@@ -186,11 +186,7 @@ function startServer(workspace, otherFolder) {
     { id: 'gemini-pro', name: 'Gemini Pro' }, { id: 'o-reasoner', name: 'O reasoner' }];
   const resource = uri => ({ scheme: 'http', toString: () => uri });
   // Same list the panel builds: parent repository first, then linked repositories.
-  const listRepositories = async (gitOps = ops) => {
-    const parentRepo = await gitOps.getParentRepoInfo();
-    const submodules = await gitOps.getSubmodules();
-    return parentRepo ? [parentRepo, ...submodules] : submodules;
-  };
+  const listRepositories = (gitOps = ops) => gitOps.listRepositories();
   // Mirrors RepositoryManagerPanel: messages go to the real handler map, `refresh` is
   // handled by the panel itself, and replies are posted back into the page.
   const connect = async page => {
@@ -3807,6 +3803,47 @@ async function main() {
       assert.equal(layout.pageOverflow, 0, `${width}px: the page scrolls horizontally`);
       await snap(narrow, name);
       await narrow.close();
+    }
+
+    // Plan 24: linked worktrees (one outside the workspace, one inside it) are rows after the submodules,
+    // with a "worktree" tag and none of the submodule actions; the parent leaves out the one inside it.
+    {
+      const outside = path.join(base, 'workspace-agent');
+      git(parent, 'worktree', 'add', '-q', '-b', 'agent/outside', outside);
+      git(parent, 'worktree', 'add', '-q', '-b', 'agent/inside', '.claude/worktrees/inner');
+      fs.writeFileSync(path.join(outside, 'agent-notes.md'), 'notes\n');
+      fs.appendFileSync(path.join(outside, 'README.md'), 'edit\n');
+      fs.writeFileSync(path.join(parent, '.claude', 'worktrees', 'inner', 'inner-edit.md'), 'edit\n');
+      const worktreePage = await openPage(720, 800);
+      const wtSide = worktreePage.sidebar;
+      await wtSide.waitForFunction(() => document.querySelectorAll('.sidebar-repository-item').length === 5);
+      assert.deepEqual(await wtSide.locator('.sidebar-repository-item').evaluateAll(items => items.map(item => item.dataset.path)),
+        ['.', 'lib-a', 'lib-b', '../workspace-agent', '.claude/worktrees/inner']);
+      const worktreeRows = wtSide.locator('.sidebar-repository-row', { has: wtSide.locator('.repo-badge-worktree') });
+      assert.equal(await worktreeRows.count(), 2);
+      assert.equal(await wtSide.locator('.sidebar-repository-row .repo-badge-worktree').first().textContent(), 'worktree');
+      assert.match(await wtSide.locator('.sidebar-repository-item[data-path="../workspace-agent"] .repo-badge-worktree').getAttribute('title'), /\.\.\/workspace-agent/);
+      assert.equal(await wtSide.locator('.sidebar-repository-item[data-path="../workspace-agent"] code').textContent(), 'agent/outside');
+      // No submodule actions or alignment badges on a worktree row.
+      assert.equal(await worktreeRows.locator('.sidebar-repository-action').count(), 0);
+      assert.equal(await worktreeRows.locator('.repo-badge-drift').count(), 0);
+      // The parent no longer lists the folder of the worktree inside it.
+      await worktreePage.waitForFunction(() => document.getElementById('dashboardChanges') !== null);
+      await wtSide.click('.sidebar-repository-item[data-path="."]');
+      await wtSide.locator('#dashboardChanges .sidebar-change-item').first().waitFor();
+      assert.equal(await wtSide.locator('#dashboardChanges .sidebar-change-item[data-path^=".claude"]').count(), 0, 'the parent lists the worktree folder');
+      // A worktree's own edits show when its row is chosen.
+      await wtSide.click('.sidebar-repository-item[data-path="../workspace-agent"]');
+      await wtSide.locator('#dashboardChanges .sidebar-change-item[data-path="agent-notes.md"]').waitFor();
+      assert.deepEqual((await wtSide.locator('#dashboardChanges .sidebar-change-item').evaluateAll(items => items.map(item => item.dataset.path))).sort(),
+        ['README.md', 'agent-notes.md']);
+      const fit = await worktreePage.evaluate(() => ({ page: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
+      const sideFit = await wtSide.evaluate(() => ({ overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        rows: Array.from(document.querySelectorAll('.sidebar-repository-item')).filter(item => item.scrollWidth > item.clientWidth + 1).length }));
+      assert.deepEqual([fit.page, sideFit.overflow, sideFit.rows], [0, 0, 0], 'worktree rows overflow at 720px');
+      await snap(worktreePage, '25-worktrees-dashboard');
+      await wtSide.screenshot({ path: path.join(outputDir, '25-worktrees-sidebar.png'), animations: 'disabled', caret: 'hide' });
+      await worktreePage.close();
     }
 
     assert.deepEqual(pageErrors, []);

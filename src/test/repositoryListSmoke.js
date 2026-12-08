@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { SubmoduleService } = require('../../out/services/submoduleService.js');
 const { GitCommandService } = require('../../out/services/gitCommandService.js');
+const { BranchService } = require('../../out/services/branchService.js');
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'repository-list-'));
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
@@ -92,6 +93,12 @@ async function main() {
     const accented = (await service.getSubmodules()).find(item => item.path === 'libs/módulo');
     assert.equal(accented.recordedCommit, git(parent, 'rev-parse', 'HEAD:libs/módulo').slice(0, 8));
     assert.equal(accented.atRecordedCommit, true);
+    // A branch checked out in another linked worktree is listed by its name (`git branch` marks it with `+`).
+    git(parent, 'worktree', 'add', '-q', path.join(base, 'parent-wt'), '-b', 'agent/work');
+    const branches = await new BranchService(new GitCommandService(parent)).getBranches('.');
+    assert.deepEqual(branches.map(branch => branch.name).filter(name => /agent|\+/.test(name)), ['agent/work']);
+    assert.equal(branches.find(branch => branch.name === 'agent/work').isCurrent, false);
+    assert.equal(branches.find(branch => branch.name === 'main').isCurrent, true);
     // Not a repository at all: no parent, no submodules.
     const plain = fs.mkdtempSync(path.join(base, 'plain-'));
     const none = new SubmoduleService(new GitCommandService(plain));

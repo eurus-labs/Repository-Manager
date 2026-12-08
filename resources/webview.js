@@ -1634,6 +1634,8 @@
   // it is pinned, not a problem.
   function getRepositoryAlignment(repository, targetBranch) {
     if (repository.isParentRepo) return 'parent';
+    // A linked worktree has its own branch and no recorded commit: nothing to align.
+    if (repository.worktree) return 'worktree';
     if (repository.status === 'uninitialized') return 'uninitialized';
     // Detached with no recorded commit is "unrecorded" (its own badge): Align has nothing to restore.
     if (!repository.currentBranch) return repository.atRecordedCommit === true ? 'pinned' : repository.atRecordedCommit === false ? 'detached' : 'unrecorded';
@@ -1677,7 +1679,7 @@
     if (!list) return;
     const parent = repositoryData.find(repository => repository.isParentRepo) || repositoryData[0];
     const targetBranch = parent ? parent.currentBranch : '';
-    const linked = repositoryData.filter(repository => repository !== parent);
+    const linked = repositoryData.filter(repository => repository !== parent && !repository.worktree);
     const aligned = linked.filter(repository => ['aligned', 'pinned'].includes(getRepositoryAlignment(repository, targetBranch))
       && repository.atRecordedCommit === true).length;
     if (summary) {
@@ -1709,14 +1711,17 @@
         repository.atRecordedCommit === false
           ? `<span class="repo-badge repo-badge-drift" title="HEAD ${escapeHtml(repository.currentCommit)} differs from the commit ${escapeHtml(repository.recordedCommit)} the parent records. Align (or Reset to recorded) checks out the recorded commit; committing the parent records this one instead">≠ recorded</span>`
           : '',
-        !repository.isParentRepo && alignment !== 'uninitialized' && repository.atRecordedCommit === undefined
+        !repository.isParentRepo && !repository.worktree && alignment !== 'uninitialized' && repository.atRecordedCommit === undefined
           ? '<span class="repo-badge repo-badge-drift" title="The parent records no commit for this repository yet, for example a submodule added but not committed. Commit the parent to record one">unrecorded</span>'
+          : '',
+        repository.worktree
+          ? `<span class="repo-badge repo-badge-muted repo-badge-worktree" title="Linked Git worktree: ${escapeHtml(repository.path)}">worktree</span>`
           : '',
         alignment === 'uninitialized' ? '<span class="repo-badge repo-badge-muted" title="Declared in .gitmodules but not cloned. Initialize submodules to check it out">not initialized</span>' : ''
       ].join('');
       const title = unavailable
         ? `${repository.name} is not initialized`
-        : `${repository.name} · ${branch} · ${repository.status}${alignment === 'drifted' ? ` (parent is on ${targetBranch})` : ''}`;
+        : `${repository.name}${repository.worktree ? ` (worktree at ${repository.path})` : ''} · ${branch} · ${repository.status}${alignment === 'drifted' ? ` (parent is on ${targetBranch})` : ''}`;
       const resetAction = repository.atRecordedCommit === false
         ? `<button class="sidebar-repository-action" type="button" data-action="syncRepositoryToRecorded" data-path="${escapeHtml(repository.path)}" title="Reset ${escapeHtml(repository.name)} to the recorded commit ${escapeHtml(repository.recordedCommit)}">Reset to recorded</button>`
         : '';

@@ -21,6 +21,8 @@ export interface RepositoryInfo {
   recordedCommit?: string;
   /** Whether HEAD matches the recorded commit; undefined when either is unknown. */
   atRecordedCommit?: boolean;
+  /** A linked Git worktree of the workspace's repository (`git worktree add`), not a submodule. */
+  worktree?: true;
 }
 
 /**

@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-08
+
 ### Added
 
 - A script exports an internal copy with placeholders for project links, filled from a config file (`docs/internal-version.md`).
+
+### Fixed
+
+- Changes made in a Git worktree, such as one created by a coding agent, now show in the repository list.
 
 ## [3.15.0] - 2026-12-07
 
