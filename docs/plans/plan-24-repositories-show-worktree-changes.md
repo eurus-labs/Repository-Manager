@@ -1,6 +1,6 @@
 # Plan 24 — Show the changes of linked worktrees
 
-Status: draft
+Status: approved
 Date: 2026-12-08
 Branch: `fix/repositories-show-worktree-changes`
 Baseline: `main` at `7cb75e7bd65dff32a5276485bdb0b07161bb9e10` (3.15.0)
