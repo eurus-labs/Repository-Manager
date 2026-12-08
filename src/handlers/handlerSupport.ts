@@ -8,6 +8,7 @@ import { PRManager } from '../prManager';
 import { ConflictExplainerHost } from '../services/conflictExplanation';
 import { BranchSwitchTracker } from '../services/branchService';
 import { OpenTimings } from '../openTimings';
+import { BranchColorService } from '../services/branchColors';
 
 export interface MessageHandlerContext {
   panel: vscode.WebviewPanel;
@@ -28,6 +29,8 @@ export interface MessageHandlerContext {
   settleAutoFetch?: (repositoryPath: string) => Promise<void>;
   /** The timings recorder, present when repositoryManager.debug.timings is on. */
   timings?: OpenTimings;
+  /** Numbers each repository's branches with colours; absent, the page colours by name alone. */
+  branchColors?: BranchColorService;
 }
 
 const PUSH_AFTER_COMMIT_KEY = 'repositoryManager.pushAfterCommit';

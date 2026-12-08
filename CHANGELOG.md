@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-08
+
+### Added
+
+- **Colour themes for the history graph, and your own palette.** The new setting `repositoryManager.history.colorTheme` chooses Default (now 16 colours), Pastel or Vivid, each with a light and a dark variant; VS Code's high-contrast themes use Vivid. With `custom`, `repositoryManager.history.customColors` takes 2 to 32 colours (`#rrggbb`). A change shows in the open graph at once. Colours that are not `#rrggbb`, or too faint against the editor background (below 3:1), are reported in one warning.
+
+### Changed
+
+- **Two branches no longer share a colour.** Every branch of a repository gets a colour of its own in the graph, the branch labels and the "Contained in" chips, and keeps it when you refresh, reload, load older commits, or create or delete other branches. Only when there are more branches than colours does a colour repeat, on the branch committed to longest ago. Branches that did not collide keep the colour they had.
+
 ## [3.15.0] - 2026-12-07
 
 ### Added

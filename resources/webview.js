@@ -1808,7 +1808,7 @@
   function refToneOf(ref) {
     if (ref.name === 'HEAD') return 0;
     const name = window.RepositoryHistoryGraph.branchNameOfRef(ref);
-    return name ? window.RepositoryHistoryGraph.toneForName(name) : undefined;
+    return name ? window.RepositoryHistoryGraph.toneFor(name) : undefined;
   }
 
   // `tone` is one tone for the row, or a function of the ref (the commit details tone each label by its own name);
@@ -1827,7 +1827,7 @@
       const isBranch = isLocal(ref) || (ref.kind === 'remote-branch' && !/(^|\/)HEAD$/.test(ref.name));
       const refTone = typeof tone === 'function' ? tone(ref) : tone;
       const toned = isBranch && Number.isInteger(refTone);
-      const className = `history-ref ref-${escapeHtml(ref.kind)}${toned ? ` ref-tone graph-lane-${refTone % 8}` : ''}${ref.kind === 'remote-branch' && !isBranch ? ' ref-plain' : ''}`;
+      const className = `history-ref ref-${escapeHtml(ref.kind)}${toned ? ` ref-tone graph-lane-${refTone}` : ''}${ref.kind === 'remote-branch' && !isBranch ? ' ref-plain' : ''}`;
       const cloud = merged || (ref.kind === 'remote-branch' && isBranch && ref.name.startsWith('origin/')) ? REF_ICON_CLOUD : '';
       const monitor = isLocal(ref) ? REF_ICON_LOCAL : '';
       const isCurrent = ref.isCurrent || ref.kind === 'head';
@@ -2295,7 +2295,7 @@
       const bottom = top + rowHeight;
       const currentX = window.RepositoryHistoryGraph.laneX(layout.lane);
       // Colours follow branches, not columns: each branch path keeps its colour.
-      const tone = value => `graph-lane-${(value === undefined ? 0 : value) % 8}`;
+      const tone = value => `graph-lane-${value === undefined ? 0 : value}`;
       // The segment ties each part to its branch line, for the hover and focus highlight.
       const seg = value => (value === undefined ? '' : ` data-segment="${value}"`);
       const beforeSegments = layout.beforeSegments || [];
@@ -2411,6 +2411,109 @@
     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 400) actions.loadMoreHistory();
   }
 
+  function renderHistoryRows(commits, firstIndex, graphModel, firstParent, branchCounts) {
+    return commits.map((commit, index) => {
+      const layout = graphModel.rows[firstIndex + index] || {};
+      const refs = renderHistoryRefs(commit.refs, true, refToneOf, branchCounts) + renderMergeBadge(commit, firstParent);
+      const segment = layout.segment === undefined ? '' : ` data-segment="${layout.segment}"`;
+      // The row is tinted with its line's tone; the checked-out branch's tip is outlined.
+      const tint = Number.isInteger(layout.color) ? ` row-tint graph-lane-${layout.color}` : '';
+      const tip = (commit.refs || []).some(ref => ref.kind === 'head') ? ' row-head' : '';
+      return `<div class="history-row${tint}${tip}" data-action="selectHistoryCommit" data-commit="${escapeHtml(commit.hash)}"${segment} tabindex="0">
+        ${renderGraphCell()}
+        <span class="history-message">${refs ? `<span class="history-refs">${refs}</span>` : ''}<button class="history-subject" type="button" data-action="selectHistoryCommit" data-commit="${escapeHtml(commit.hash)}">${escapeHtml(commit.subject)}</button></span>
+        <span class="history-author" title="${escapeHtml(commit.authorEmail)}"><span class="author-avatar graph-lane-${window.RepositoryHistoryGraph.toneFor(commit.authorName)}" aria-hidden="true">${escapeHtml(authorInitials(commit.authorName))}</span><span class="history-author-name">${escapeHtml(commit.authorName)}</span></span>
+        <span class="history-date">${escapeHtml(formatHistoryDate(commit.authoredAt))}</span>
+        <code class="history-hash">${escapeHtml(commit.shortHash)}</code>
+      </div>`;
+    }).join('');
+  }
+
+  // --- Branch colours (plan 26) ---------------------------------------------------------------
+  // The host numbers every branch of the repository and sends the numbers with each page of history. The theme only
+  // changes what a number looks like (--graph-tone-N in webview.css), so changing it needs no new numbers.
+  let paletteKey = '';
+  let contrastReportedKey = '';
+
+  function relativeLuminance(red, green, blue) {
+    const channel = value => { const v = value / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue);
+  }
+
+  function contrastRatio(hex, background) {
+    const [red, green, blue] = [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16));
+    const a = relativeLuminance(red, green, blue);
+    const b = relativeLuminance(background[0], background[1], background[2]);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }
+
+  // The editor background as [r, g, b], or null when it cannot be read (a transparent or unusual value).
+  function editorBackground() {
+    const match = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(getComputedStyle(document.body).backgroundColor || '');
+    return match && (match[4] === undefined || Number(match[4]) > 0) ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  }
+
+  // Applies the theme: a built-in one by name (webview.css holds its colours), a custom one by setting --graph-tone-N on
+  // the body through CSSOM, which the Content Security Policy allows (it has no inline styles).
+  function applyBranchPalette(palette) {
+    const theme = palette && typeof palette.theme === 'string' ? palette.theme : 'default';
+    const colors = theme === 'custom' && Array.isArray(palette.colors) ? palette.colors.filter(color => /^#[0-9a-f]{6}$/i.test(color)).slice(0, 32) : [];
+    const key = `${theme}:${colors.join(',')}`;
+    if (key === paletteKey) return;
+    paletteKey = key;
+    document.body.setAttribute('data-graph-theme', theme);
+    for (let tone = 1; tone <= 32; tone += 1) document.body.style.removeProperty(`--graph-tone-${tone}`);
+    colors.forEach((color, index) => document.body.style.setProperty(`--graph-tone-${index + 1}`, color));
+    if (!colors.length || contrastReportedKey === key) return;
+    contrastReportedKey = key;
+    const background = editorBackground();
+    const weak = background ? colors.filter(color => contrastRatio(color, background) < 3) : [];
+    if (weak.length) postMessage('branchColorContrast', { colors: [...new Set(weak)] });
+  }
+
+  // A history page's palette and tones. A page without them (an older host, a failed read) keeps the hash tones.
+  function applyBranchColors(payload) {
+    if (payload.branchPalette) applyBranchPalette(payload.branchPalette);
+    if (payload.branchTones) window.RepositoryHistoryGraph.setBranchTones(payload.branchTones, payload.toneCount);
+  }
+
+  // Draws the loaded commits again with the tones now set, keeping the scroll position and the selection.
+  function redrawLoadedHistory() {
+    const history = document.getElementById('dashboardHistory');
+    const content = history && history.querySelector('.history-table-content');
+    const shownCommits = historyState.loadedCommits();
+    if (!content || !shownCommits.length) return;
+    const firstParent = getDashboardFilters(activeDashboardRepository).firstParent;
+    const graphModel = window.RepositoryHistoryGraph.buildGraphModel(shownCommits, { upstream: historyState.loadedUpstream(), firstParent });
+    loadedHistoryGraphModel = graphModel;
+    historyGraphGeometrySignature = '';
+    historyGraphWidth = graphModel.width;
+    const historyRegion = history.closest('.history-region');
+    if (historyRegion) historyRegion.style.setProperty('--graph-width', `${graphModel.width}px`);
+    const currentRepository = getRepository(activeDashboardRepository);
+    const branchCounts = currentRepository ? { ahead: currentRepository.ahead || 0, behind: currentRepository.behind || 0 } : null;
+    const scrollTop = history.scrollTop;
+    highlightedSegment = null;
+    content.innerHTML = renderHistoryGraph(shownCommits, graphModel) + renderHistoryRows(shownCommits, 0, graphModel, firstParent, branchCounts);
+    history.scrollTop = scrollTop;
+    document.querySelectorAll('.history-row').forEach(row => row.classList.toggle('active', row.dataset.commit === selectedDashboardCommit));
+    updateCommitCompareUI();
+    scheduleFoldHistoryRefs();
+  }
+
+  // A colour setting changed. The same number of colours only changes how they look (CSS); another number gives new tones.
+  function branchColorsChanged(payload) {
+    if (!payload || !payload.branchPalette) return;
+    applyBranchPalette(payload.branchPalette);
+    const maps = payload.maps || {};
+    const sizeChanged = Number.isInteger(payload.toneCount) && payload.toneCount !== window.RepositoryHistoryGraph.getToneCount();
+    if (maps[activeDashboardRepository]) window.RepositoryHistoryGraph.setBranchTones(maps[activeDashboardRepository], payload.toneCount);
+    if (!sizeChanged) return;
+    redrawLoadedHistory();
+    // The commit details drew their labels and chips with the old tones.
+    if (selectedDashboardCommit && selectedDashboardCommit !== WORKING_TREE && !comparisonBaseHash) loadParentCommitDetail(selectedDashboardCommit);
+  }
+
   function renderHistoryPage(payload) {
     const history = document.getElementById('dashboardHistory');
     if (!payload || !history) return;
@@ -2418,6 +2521,7 @@
     const accepted = historyState.acceptPage(payload, activeDashboardRepository);
     if (!accepted) return;
 
+    applyBranchColors(payload);
     history.classList.remove('history-stale');
     history.inert = false;
     const appendError = history.querySelector('.history-append-error');
@@ -2433,21 +2537,7 @@
     if (historyRegion) historyRegion.style.setProperty('--graph-width', `${graphModel.width}px`);
     const currentRepository = getRepository(activeDashboardRepository);
     const branchCounts = currentRepository ? { ahead: currentRepository.ahead || 0, behind: currentRepository.behind || 0 } : null;
-    const renderRows = (commits, firstIndex = 0) => commits.map((commit, index) => {
-      const layout = graphModel.rows[firstIndex + index] || {};
-      const refs = renderHistoryRefs(commit.refs, true, refToneOf, branchCounts) + renderMergeBadge(commit, firstParent);
-      const segment = layout.segment === undefined ? '' : ` data-segment="${layout.segment}"`;
-      // The row is tinted with its line's tone; the checked-out branch's tip is outlined.
-      const tint = Number.isInteger(layout.color) ? ` row-tint graph-lane-${layout.color % 8}` : '';
-      const tip = (commit.refs || []).some(ref => ref.kind === 'head') ? ' row-head' : '';
-      return `<div class="history-row${tint}${tip}" data-action="selectHistoryCommit" data-commit="${escapeHtml(commit.hash)}"${segment} tabindex="0">
-        ${renderGraphCell()}
-        <span class="history-message">${refs ? `<span class="history-refs">${refs}</span>` : ''}<button class="history-subject" type="button" data-action="selectHistoryCommit" data-commit="${escapeHtml(commit.hash)}">${escapeHtml(commit.subject)}</button></span>
-        <span class="history-author" title="${escapeHtml(commit.authorEmail)}"><span class="author-avatar graph-lane-${window.RepositoryHistoryGraph.toneForName(commit.authorName)}" aria-hidden="true">${escapeHtml(authorInitials(commit.authorName))}</span><span class="history-author-name">${escapeHtml(commit.authorName)}</span></span>
-        <span class="history-date">${escapeHtml(formatHistoryDate(commit.authoredAt))}</span>
-        <code class="history-hash">${escapeHtml(commit.shortHash)}</code>
-      </div>`;
-    }).join('');
+    const renderRows = (commits, firstIndex = 0) => renderHistoryRows(commits, firstIndex, graphModel, firstParent, branchCounts);
 
     const append = payload.offset > 0;
     // Column widths read the current layout, so they are set before the rows change: reading it
@@ -2979,7 +3069,7 @@
     const chips = shown.map(branch => {
       // Every chip takes the tone its line has in the graph, the checked-out branch included.
       const bare = branch.kind === 'remote' ? branch.name.slice(branch.name.indexOf('/') + 1) : branch.name;
-      const tone = window.RepositoryHistoryGraph.toneForName(bare);
+      const tone = window.RepositoryHistoryGraph.toneFor(bare);
       const title = branch.current ? `${branch.name} is checked out`
         : branch.onOrigin ? `${branch.name} and origin/${branch.name} contain this commit`
           : `${branch.name} contains this commit`;
@@ -3693,6 +3783,10 @@
 
         case 'historyLoaded':
           renderHistoryPage(message.payload);
+          break;
+
+        case 'branchColorsChanged':
+          branchColorsChanged(message.payload);
           break;
 
         case 'repositoryRefsLoaded':

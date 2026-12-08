@@ -51,6 +51,8 @@ Module._load = function (request, parent, isMain) {
 const { GitOperations } = require(path.join(root, 'out/gitOperations'));
 const { messageHandlers } = require(path.join(root, 'out/handlers/webviewMessageHandler'));
 const { readPinnedModels, savePinnedModels, readSelectedModel, saveSelectedModel } = require(path.join(root, 'out/modelPreferences'));
+const { BranchColorService } = require(path.join(root, 'out/services/branchColors'));
+const { GitCommandService } = require(path.join(root, 'out/services/gitCommandService'));
 const { ReviewController } = require(path.join(root, 'out/reviewController'));
 const { ReviewHistoryStore } = require(path.join(root, 'out/reviewHistory'));
 const { ReviewSkillStore } = require(path.join(root, 'out/reviewSkillStore'));
@@ -171,6 +173,16 @@ function startServer(workspace, otherFolder) {
   const reviewProbe = { runner: null, copied: null, opened: null, questions: [], ask: actions => actions[0], remembered: new Set(),
     fixResponse: null, fixRequests: 0, workingTreeChanged: 0, summaries: [], messagePrompts: [], explainResponse: null, explainRequests: [], askBeforeSending: 'never', settingsOpened: 0, pickFolder: null, folderPicks: [],
     messageReply: async () => ({ text: 'feat(app): add the partly file\n\nIt holds the staged line.', model: 'Scripted model' }) };
+  // The branch colours run through the real service over the page's folder; the settings are a plain object a test changes.
+  const colorProbe = { settings: { theme: 'default', customColors: [] }, warnings: [], state: new Map(), service: null, root: null };
+  const colorMemento = { get: key => colorProbe.state.get(key), update: async (key, value) => { colorProbe.state.set(key, JSON.parse(JSON.stringify(value))); } };
+  const branchColors = () => {
+    if (colorProbe.root !== currentRoot) {
+      colorProbe.root = currentRoot;
+      colorProbe.service = new BranchColorService(new GitCommandService(currentRoot), colorMemento, () => colorProbe.settings, message => colorProbe.warnings.push(message));
+    }
+    return colorProbe.service;
+  };
   // Saved reviews outlive a page (a reopened dashboard), like VS Code's workspace state.
   const historyState = new Map();
   const reviewHistory = new ReviewHistoryStore({ get: key => historyState.get(key),
@@ -204,6 +216,8 @@ function startServer(workspace, otherFolder) {
     const ctx = {
       panel: { webview: { postMessage: async message => { await post(message); return true; } } },
       get gitOps() { return ops; }, prManager: {}, workspaceRoot: workspace, refresh,
+      // The real branch colours: every history page comes with the host's tones, as in the extension.
+      get branchColors() { return branchColors(); },
       reloadDashboardHistory: async repositoryPaths => post({ type: 'reloadDashboardHistory', payload: { repositoryPaths } })
     };
     // Same as RepositoryManagerPanel: reviews run in their own tab, which the bridge opens and feeds.
@@ -375,12 +389,12 @@ function startServer(workspace, otherFolder) {
       res.end(String(error));
     }
   });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, connect, isHostIdle: () => hostBusy === 0, reviewProbe, modelState: pinnedModelState })));
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, connect, isHostIdle: () => hostBusy === 0, reviewProbe, modelState: pinnedModelState, colorProbe, branchColors })));
 }
 
 async function main() {
   const { base, parent, other } = createFixture();
-  const { server, connect, isHostIdle, reviewProbe, modelState } = await startServer(parent, other);
+  const { server, connect, isHostIdle, reviewProbe, modelState, colorProbe, branchColors } = await startServer(parent, other);
   const url = `http://127.0.0.1:${server.address().port}/`;
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
   const pageErrors = [];
@@ -2531,8 +2545,8 @@ async function main() {
     // Plan 19's chip text 'feature/dashboardorigin' and 'mainorigin' became the bare names: the cloud icon replaced the "origin" text.
     assert.deepEqual(await chipNames(), ['feature/dashboard', 'feature/ahead', 'main', 'origin/remote-only']);
     assert.equal(await line.locator('.contained-label').textContent(), 'Contained in 4 branches');
-    const tones = await line.locator('.contained-chip').evaluateAll(chips => chips.map(chip => chip.className.split(' ').find(name => /^graph-lane-\d$/.test(name))));
-    const expectedTones = await contained.evaluate(() => ['feature/dashboard', 'feature/ahead', 'main', 'remote-only'].map(name => `graph-lane-${window.RepositoryHistoryGraph.toneForName(name)}`));
+    const tones = await line.locator('.contained-chip').evaluateAll(chips => chips.map(chip => chip.className.split(' ').find(name => /^graph-lane-\d+$/.test(name))));
+    const expectedTones = await contained.evaluate(() => ['feature/dashboard', 'feature/ahead', 'main', 'remote-only'].map(name => `graph-lane-${window.RepositoryHistoryGraph.toneFor(name)}`));
     // Plan 19 asserted the checked-out chip had 'graph-lane-0' (HEAD's tone) on a `.chip-tone` bar: now the chip carries the name tone.
     assert.deepEqual(tones, expectedTones, 'a chip does not take the tone of its name');
     assert.ok(!tones.includes('graph-lane-0'), 'a named branch took tone 0');
@@ -2685,18 +2699,18 @@ async function main() {
     // Labels carry their line's tone as the border and text: main (checked out, on origin) and feature/x by name (plan 22: not tone 0).
     // Plan 20 removed plan 13's edge bar (.ref-dot): the border carries the tone, so there is one mark.
     const labelTones = await readable.evaluate(() => {
-      const toneOf = name => `graph-lane-${window.RepositoryHistoryGraph.toneForName(name)}`;
+      const toneOf = name => `graph-lane-${window.RepositoryHistoryGraph.toneFor(name)}`;
       const edgeStroke = className => { const path = document.querySelector(`.graph-edge.${className}`); return path ? getComputedStyle(path).stroke : null; };
       const labels = {};
       document.querySelectorAll('.history-ref').forEach(label => {
-        const lane = Array.from(label.classList).find(name => /^graph-lane-\d$/.test(name)) || null;
+        const lane = Array.from(label.classList).find(name => /^graph-lane-\d+$/.test(name)) || null;
         labels[label.querySelector('.ref-name').textContent] = { lane, border: getComputedStyle(label).borderTopColor, edge: lane ? edgeStroke(lane) : null,
           cloud: label.querySelectorAll('svg.ref-origin[role="img"][aria-label="on origin"]').length, local: label.querySelectorAll('svg.ref-local[aria-label="on this machine"]').length,
           iconsBeforeName: Boolean(label.firstElementChild && label.firstElementChild.tagName.toLowerCase() === 'svg') };
       });
       return { labels, expected: { x: toneOf('feature/x'), y: toneOf('feature/y') } };
     });
-    assert.equal(labelTones.labels['main'].lane, `graph-lane-${await readable.evaluate(() => window.RepositoryHistoryGraph.toneForName('main'))}`, 'main has the tone of its name, not HEAD\'s tone 0');
+    assert.equal(labelTones.labels['main'].lane, `graph-lane-${await readable.evaluate(() => window.RepositoryHistoryGraph.toneFor('main'))}`, 'main has the tone of its name, not HEAD\'s tone 0');
     assert.equal(labelTones.labels['feature/x'].lane, labelTones.expected.x, 'the merged feature/x label has another tone');
     assert.equal(labelTones.labels['feature/y'].lane, labelTones.expected.y);
     assert.equal(labelTones.labels['origin/HEAD'].lane, null, 'origin/HEAD has a tone');
@@ -2936,7 +2950,7 @@ async function main() {
           // The first row is selected when the history opens, so the 9% tint is read on a plain row.
           const tip = document.querySelector('.history-row[data-commit$="a"]');
           const row = document.querySelector('.history-row[data-commit$="8"]');
-          const lane = Array.from(row.classList).find(name => /^graph-lane-\d$/.test(name));
+          const lane = Array.from(row.classList).find(name => /^graph-lane-\d+$/.test(name));
           const stroke = getComputedStyle(document.querySelector(`.graph-node.${lane}`)).stroke;
           return { lane, stroke: rgb(stroke), background: rgb(getComputedStyle(row).backgroundColor), alpha: alpha(getComputedStyle(row).backgroundColor),
             tip: { width: getComputedStyle(tip, '::after').borderTopWidth, content: getComputedStyle(tip, '::after').content },
@@ -3081,8 +3095,8 @@ async function main() {
           return layers.reverse().reduce((under, [color, a]) => color.map((c, i) => c * a + under[i] * (1 - a)), [255, 255, 255]); };
         const row = document.querySelector(rowSelector);
         const result = [];
-        for (let lane = 0; lane < 8; lane++) {
-          row.className = row.className.replace(/graph-lane-\d/, `graph-lane-${lane}`);
+        for (let lane = 0; lane <= 16; lane++) {
+          row.className = row.className.replace(/graph-lane-\d+/, `graph-lane-${lane}`);
           row.classList.add('active', 'row-tint');
           const under = backdrop(row);
           result.push({ lane, subject: +ratio(rgb(getComputedStyle(row.querySelector('.history-subject')).color), under).toFixed(2),
@@ -3168,7 +3182,7 @@ async function main() {
         };
       }, [topHash, midHash, mainHash, baseHash]);
       const readState = () => checkoutPage.evaluate(hashes => {
-        const laneClass = element => Array.from(element.classList).find(item => /^graph-lane-\d$/.test(item)) || null;
+        const laneClass = element => Array.from(element.classList).find(item => /^graph-lane-\d+$/.test(item)) || null;
         const point = element => { const m = /translate\(([\d.]+) ([\d.]+)\)/.exec(element.getAttribute('transform')); return `${m[1]},${m[2]}`; };
         const rings = Array.from(document.querySelectorAll('.graph-node-head-ring'));
         const headNode = document.querySelector('.graph-node.graph-node-head');
@@ -3189,7 +3203,7 @@ async function main() {
             beforeControls: Boolean(ring.compareDocumentPosition(document.querySelector('.graph-node-control')) & Node.DOCUMENT_POSITION_FOLLOWING) } : null,
           tones, main: labelTone('main'), dashboard: labelTone('feature/dashboard'), tone0: document.querySelectorAll('.graph-edge.graph-lane-0, .graph-node.graph-lane-0, .history-ref.graph-lane-0').length };
       }, [topHash, midHash, mainHash, baseHash]);
-      const toneOf = name => checkoutPage.evaluate(value => `graph-lane-${window.RepositoryHistoryGraph.toneForName(value)}`, name);
+      const toneOf = name => checkoutPage.evaluate(value => `graph-lane-${window.RepositoryHistoryGraph.toneFor(value)}`, name);
       // The first reply: HEAD on feature/dashboard.
       await checkoutPage.evaluate(() => document.getElementById('dashboardIncludeRemotes').click());
       await checkoutPage.waitForFunction(() => window.__checkoutSent.length > 0);
@@ -3259,7 +3273,7 @@ async function main() {
       await detachedPage.evaluate(() => window.__detachedReply());
       await detachedPage.locator('.graph-node-head-ring').waitFor();
       const detached = await detachedPage.evaluate(() => ({ rings: document.querySelectorAll('.graph-node-head-ring').length,
-        lane: Array.from(document.querySelector('.graph-node-head-ring').classList).find(item => /^graph-lane-\d$/.test(item)) }));
+        lane: Array.from(document.querySelector('.graph-node-head-ring').classList).find(item => /^graph-lane-\d+$/.test(item)) }));
       assert.deepEqual(detached, { rings: 1, lane: 'graph-lane-0' }, 'a detached HEAD is one ring in tone 0');
       await detachedPage.close();
     }
@@ -3330,7 +3344,7 @@ async function main() {
           const more = contained.querySelector('.contained-more');
           const chips = Array.from(contained.querySelectorAll('.contained-chip'));
           const pills = Array.from(document.querySelectorAll('#dashboardCommitSummary .commit-summary-refs .history-ref')).map(pill => ({
-            text: pill.textContent, lane: Array.from(pill.classList).find(item => /^graph-lane-\d$/.test(item)) || null, border: getComputedStyle(pill).borderTopWidth + ' ' + getComputedStyle(pill).borderTopStyle,
+            text: pill.textContent, lane: Array.from(pill.classList).find(item => /^graph-lane-\d+$/.test(item)) || null, border: getComputedStyle(pill).borderTopWidth + ' ' + getComputedStyle(pill).borderTopStyle,
             borderColor: getComputedStyle(pill).borderTopColor, laneColor: getComputedStyle(pill).getPropertyValue('--lane-color').trim(),
             cloud: pill.querySelectorAll('svg.ref-origin[role="img"][aria-label="on origin"]').length, monitor: pill.querySelectorAll('svg.ref-local').length }));
           const chipLooks = chips.map(chip => ({ border: getComputedStyle(chip).borderTopWidth, borderColor: getComputedStyle(chip).borderTopColor, laneColor: getComputedStyle(chip).getPropertyValue('--lane-color').trim(),
@@ -3615,9 +3629,9 @@ async function main() {
       const row = pill.closest('.history-row');
       const original = { pill: pill.className, row: row.className };
       const ratios = [];
-      for (let lane = 0; lane < 8; lane++) {
-        pill.className = pill.className.replace(/graph-lane-\d/, `graph-lane-${lane}`);
-        row.className = row.className.replace(/graph-lane-\d/, `graph-lane-${lane}`);
+      for (let lane = 0; lane <= 16; lane++) {
+        pill.className = pill.className.replace(/graph-lane-\d+/, `graph-lane-${lane}`);
+        row.className = row.className.replace(/graph-lane-\d+/, `graph-lane-${lane}`);
         const [x, y] = [luminance(rgb(getComputedStyle(pill).color)), luminance(behind(pill))].sort((m, n) => n - m);
         ratios.push(+((x + .05) / (y + .05)).toFixed(2));
       }
@@ -3807,6 +3821,156 @@ async function main() {
       assert.equal(layout.pageOverflow, 0, `${width}px: the page scrolls horizontally`);
       await snap(narrow, name);
       await narrow.close();
+    }
+
+    // Branch colours (plan 26): every branch label has a colour of its own, the themes and a custom palette apply live, in
+    // light and dark. The pages are scripted replies carrying the host's tones (BranchColorService is tested against Git in
+    // branchColorsSmoke.js); the real handlers' payload is checked first, on the fixture's own history.
+    {
+      const { assignBranchTones } = require(path.join(root, 'out/services/branchColors'));
+      const fixtureColors = await openPage(1440, 900);
+      const real = await fixtureColors.evaluate(() => {
+        const names = new Set();
+        document.querySelectorAll('.history-row .history-ref').forEach(label => names.add(label.querySelector('.ref-name').textContent));
+        const lanes = Array.from(document.querySelectorAll('.history-row .history-ref.ref-tone')).map(label => ({
+          name: label.querySelector('.ref-name').textContent.replace(/^origin\//, ''), lane: Array.from(label.classList).find(item => /^graph-lane-\d+$/.test(item)) }));
+        return { lanes, theme: document.body.getAttribute('data-graph-theme'), count: window.RepositoryHistoryGraph.getToneCount() };
+      });
+      assert.equal(real.theme, 'default', 'the host\'s palette did not reach the page');
+      assert.equal(real.count, 16);
+      assert.ok(real.lanes.length >= 3, 'the fixture shows too few branch labels');
+      const laneOfName = new Map();
+      for (const item of real.lanes) {
+        if (laneOfName.has(item.name)) assert.equal(laneOfName.get(item.name), item.lane, `${item.name} has two colours`);
+        laneOfName.set(item.name, item.lane);
+      }
+      assert.equal(new Set(laneOfName.values()).size, laneOfName.size, `two branches of the fixture share a colour: ${JSON.stringify([...laneOfName])}`);
+      await snap(fixtureColors, '90-branch-colours-fixture');
+      await fixtureColors.close();
+
+      const branchNames = ['main', 'feature/ahead', 'feature/y', 'fix/y', 'develop', 'release/1.0', 'hotfix', 'feature/x', 'topic/one', 'topic/two'];
+      const colorPage = async (width, theme) => {
+        const page = await openPage(width, 1250, theme);
+        await page.evaluate(() => {
+          const sent = window.__colorSent = [];
+          window.__colorHost = [];
+          const toHost = window.__postToHost;
+          window.__postToHost = message => {
+            if (message.type === 'getHistory') { sent.push(message); return Promise.resolve(); }
+            if (message.type === 'branchColorContrast') { window.__colorHost.push(message); return Promise.resolve(); }
+            return toHost(message);
+          };
+          // A chain of commits, each the tip of one branch, the first of them checked out.
+          window.__colorCommits = names => {
+            const hex = n => n.toString(16).padStart(40, '0');
+            return names.map((name, index) => ({ hash: hex(index + 1), shortHash: hex(index + 1).slice(-7), parentHashes: index + 1 < names.length ? [hex(index + 2)] : [],
+              authorName: 'A', authorEmail: 'a@x', authoredAt: '2025-01-15T10:00:00Z', subject: `work on ${name}`,
+              refs: index === 0 ? [{ name, kind: 'head', isCurrent: true }] : [{ name, kind: 'local-branch' }] }));
+          };
+          window.__colorReply = extra => {
+            const request = sent.at(-1).payload;
+            window.dispatchEvent(new MessageEvent('message', { data: { type: 'historyLoaded', payload: Object.assign({ repositoryPath: request.repositoryPath,
+              requestId: request.requestId, offset: 0, nextOffset: null, upstream: null }, extra) } }));
+          };
+        });
+        await page.evaluate(() => document.getElementById('dashboardIncludeRemotes').click());
+        await page.waitForFunction(() => window.__colorSent.length > 0);
+        return page;
+      };
+      const show = async (page, names, palette, tones, count) => {
+        await page.evaluate(({ names: list, palette: choice, tones: map, count: size }) => window.__colorReply({ commits: window.__colorCommits(list), branchPalette: choice, branchTones: map, toneCount: size }),
+          { names, palette, tones, count });
+        await page.locator('.history-row', { hasText: `work on ${names[names.length - 1]}` }).waitFor();
+      };
+      const labelColors = page => page.evaluate(() => Array.from(document.querySelectorAll('.history-row .history-ref.ref-tone')).map(label => ({
+        name: label.querySelector('.ref-name').textContent, lane: Array.from(label.classList).find(item => /^graph-lane-\d+$/.test(item)),
+        color: getComputedStyle(label).borderTopColor })));
+      const rgbOf = hex => `rgb(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(', ')})`;
+      const toneMap = assignBranchTones({ names: branchNames, previous: {}, size: 16, lastCommit: {}, priority: ['main'] });
+      const repoOf = page => page.evaluate(() => window.__colorSent.at(-1).payload.repositoryPath);
+      // The expected colours come from the style sheet itself, read in the page: the tone's custom property under the active theme.
+      const toneColor = (page, tone) => page.evaluate(value => { const probe = document.createElement('i'); probe.style.color = `var(--graph-tone-${value})`; document.body.appendChild(probe);
+        const color = getComputedStyle(probe).color; probe.remove(); return color; }, tone);
+
+      for (const theme of ['dark', 'light']) {
+        const page = await colorPage(1100, theme === 'light' ? 'light' : undefined);
+        await show(page, branchNames, { theme: 'default' }, toneMap, 16);
+        const seen = new Map();
+        const verify = async (label) => {
+          const labels = await labelColors(page);
+          assert.equal(labels.length, branchNames.length, `${label}: ${labels.length} branch labels`);
+          assert.equal(new Set(labels.map(item => item.lane)).size, labels.length, `${label}: two branch labels share a graph-lane class: ${JSON.stringify(labels.map(item => [item.name, item.lane]))}`);
+          assert.equal(new Set(labels.map(item => item.color)).size, labels.length, `${label}: two branch labels are drawn in one colour`);
+          for (const item of labels) {
+            assert.equal(item.lane, `graph-lane-${toneMap[item.name]}`, `${label}: ${item.name} has another tone than the host gave it`);
+            assert.equal(item.color, await toneColor(page, toneMap[item.name]), `${label}: ${item.name} is not drawn in its tone`);
+          }
+          return labels.map(item => item.color).join('|');
+        };
+        seen.set('default', await verify(`${theme} default`));
+        await snap(page, `91-branch-colours-default-${theme}`);
+        // Changing the theme re-draws the open graph with the new colours: no new page, no new tones.
+        const repositoryPath = await repoOf(page);
+        for (const name of ['pastel', 'vivid']) {
+          await page.evaluate(payload => window.postMessage({ type: 'branchColorsChanged', payload }, '*'),
+            { branchPalette: { theme: name }, toneCount: 16, maps: { [repositoryPath]: toneMap } });
+          await page.waitForFunction(value => document.body.getAttribute('data-graph-theme') === value, name);
+          seen.set(name, await verify(`${theme} ${name}`));
+          await snap(page, `92-branch-colours-${name}-${theme}`);
+        }
+        assert.equal(new Set(seen.values()).size, 3, `${theme}: the themes draw the same colours`);
+        await page.evaluate(payload => window.postMessage({ type: 'branchColorsChanged', payload }, '*'),
+          { branchPalette: { theme: 'default' }, toneCount: 16, maps: { [repositoryPath]: toneMap } });
+        await page.waitForFunction(() => document.body.getAttribute('data-graph-theme') === 'default');
+        assert.equal(await verify(`${theme} default again`), seen.get('default'));
+
+        // A custom palette of 12 colours: set from the page through CSSOM; one colour is too faint for the editor background.
+        const custom = theme === 'dark'
+          ? ['#3cc7a6', '#a48bf0', '#8ba7f0', '#f07178', '#d48fd5', '#6fc2e8', '#a9c36b', '#e97539', '#feb699', '#31ab4d', '#1ca6ad', '#202020']
+          : ['#009d7f', '#937bdf', '#6a88ce', '#de6169', '#b572b6', '#3a94b8', '#78933e', '#772f3a', '#095735', '#60578e', '#923804', '#fafafa'];
+        const customTones = assignBranchTones({ names: branchNames, previous: {}, size: custom.length, lastCommit: {}, priority: ['main'] });
+        await show(page, branchNames, { theme: 'custom', colors: custom }, customTones, custom.length);
+        const customLabels = await labelColors(page);
+        assert.equal(new Set(customLabels.map(item => item.lane)).size, branchNames.length, `${theme} custom: two labels share a class`);
+        for (const item of customLabels) assert.equal(item.color, rgbOf(custom[customTones[item.name] - 1]), `${theme} custom: ${item.name} is not drawn in its colour`);
+        const reported = await page.evaluate(() => window.__colorHost.map(message => message.payload.colors));
+        assert.deepEqual(reported, [[custom[11]]], `${theme} custom: the faint colour was not reported once (or a good one was)`);
+        await snap(page, `93-branch-colours-custom-${theme}`);
+        await page.close();
+      }
+
+      // 32 custom colours: tone 32 has its class, and each of 32 branches has its own colour.
+      {
+        const many = Array.from({ length: 32 }, (_, index) => `branch-${String(index).padStart(2, '0')}`);
+        const colorsOf32 = Array.from({ length: 32 }, (_, index) => `#${(40 + index * 6).toString(16).padStart(2, '0')}${(220 - index * 5).toString(16).padStart(2, '0')}${(90 + (index % 4) * 40).toString(16).padStart(2, '0')}`);
+        const tones32 = assignBranchTones({ names: many, previous: {}, size: 32, lastCommit: {}, priority: [] });
+        const page = await colorPage(1100);
+        await show(page, many, { theme: 'custom', colors: colorsOf32 }, tones32, 32);
+        const labels = await labelColors(page);
+        assert.equal(labels.length, 32);
+        assert.ok(labels.some(item => item.lane === 'graph-lane-32'), 'no label has graph-lane-32');
+        assert.equal(new Set(labels.map(item => item.lane)).size, 32);
+        for (const item of labels) assert.equal(item.color, rgbOf(colorsOf32[tones32[item.name] - 1]), `${item.name} is not drawn in its colour`);
+        // A smaller palette than before: the page takes the new tones and draws again.
+        const fiveTones = assignBranchTones({ names: many, previous: tones32, size: 5, lastCommit: {}, priority: [] });
+        await page.evaluate(payload => window.postMessage({ type: 'branchColorsChanged', payload }, '*'),
+          { branchPalette: { theme: 'custom', colors: colorsOf32.slice(0, 5) }, toneCount: 5, maps: { [await repoOf(page)]: fiveTones } });
+        await page.waitForFunction(() => window.RepositoryHistoryGraph.getToneCount() === 5);
+        await page.waitForFunction(() => !document.querySelector('.history-ref.graph-lane-6, .history-ref.graph-lane-32'));
+        const after = await labelColors(page);
+        assert.ok(after.length >= 1 && after.every(item => Number(item.lane.replace('graph-lane-', '')) <= 5), 'a label kept a tone above 5');
+        await page.close();
+      }
+
+      // A narrow window: nothing overflows.
+      {
+        const page = await colorPage(720);
+        await show(page, branchNames, { theme: 'vivid' }, toneMap, 16);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, '720px: the page scrolls horizontally');
+        assert.equal(await page.evaluate(() => { const rows = document.querySelector('#dashboardHistory'); return rows.scrollWidth - rows.clientWidth; }) <= 0, true, '720px: the history overflows');
+        await snap(page, '94-branch-colours-vivid-720');
+        await page.close();
+      }
     }
 
     assert.deepEqual(pageErrors, []);

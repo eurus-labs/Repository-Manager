@@ -33,7 +33,7 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   const remoteTip = base.map(commit => commit.hash === 'x2' ? { ...commit, refs: [remote('origin/feature/x')] } : commit);
   assert.equal(toneOfX(remoteTip), tone, 'origin/feature/x and feature/x have different tones');
   // HEAD's chain keeps column 0 and takes its branch's name tone (plan 22), not tone 0.
-  assert.deepEqual(graph.buildGraphModel(base).rows.filter(row => row.lane === 0).map(row => row.color), [graph.toneForName('main'), graph.toneForName('main')]);
+  assert.deepEqual(graph.buildGraphModel(base).rows.filter(row => row.lane === 0).map(row => row.color), [graph.toneFor('main'), graph.toneFor('main')]);
 }
 
 // A branch keeps its colour when it is checked out (plan 22): the same commits modelled with HEAD on main
@@ -53,7 +53,7 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   };
   const before = tones(onMain, 'm2', 'x2');
   const after = tones(onFeature, 'm2', 'x2');
-  assert.deepEqual(before, { main: graph.toneForName('main'), feature: graph.toneForName('feature/x') });
+  assert.deepEqual(before, { main: graph.toneFor('main'), feature: graph.toneFor('feature/x') });
   assert.deepEqual(after, before, 'a branch changed colour when it was checked out');
   assert.ok(before.main !== 0 && before.feature !== 0, 'a named line took tone 0');
   assert.equal(graph.buildGraphModel(onFeature).rows[0].lane, 0, 'the checked-out line left column 0');
@@ -74,7 +74,7 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
     { hash: 'y1', parentHashes: ['z'], refs: [local('fix/y')] },
     { hash: 'z', parentHashes: [] }
   ];
-  const expected = { x2: graph.toneForName('feature/x'), x1: graph.toneForName('feature/x'), a: graph.toneForName('main'), y1: graph.toneForName('fix/y'), z: graph.toneForName('main') };
+  const expected = { x2: graph.toneFor('feature/x'), x1: graph.toneFor('feature/x'), a: graph.toneFor('main'), y1: graph.toneFor('fix/y'), z: graph.toneFor('main') };
   const tonesOf = (commits, options) => {
     const model = graph.buildGraphModel(commits, options);
     return Object.fromEntries(commits.map((commit, index) => [commit.hash, model.rows[index].color]));
@@ -83,13 +83,13 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   assert.deepEqual(tonesOf(build('feature/x')), expected, 'with HEAD on feature/x main\'s history changed colour');
   // The edges below a labelled commit are in its tone (the lane's colours follow the switch).
   const checked = graph.buildGraphModel(build('feature/x'));
-  assert.equal(checked.rows[2].color, graph.toneForName('main'));
-  assert.equal(checked.rows[2].parentColors[0], graph.toneForName('main'), 'the edge below main is not main\'s tone');
-  assert.equal(checked.rows[2].beforeColors[0], graph.toneForName('feature/x'), 'the edge above main is not the child\'s tone');
-  assert.equal(checked.rows[3].afterColors[0], graph.toneForName('main'));
+  assert.equal(checked.rows[2].color, graph.toneFor('main'));
+  assert.equal(checked.rows[2].parentColors[0], graph.toneFor('main'), 'the edge below main is not main\'s tone');
+  assert.equal(checked.rows[2].beforeColors[0], graph.toneFor('feature/x'), 'the edge above main is not the child\'s tone');
+  assert.equal(checked.rows[3].afterColors[0], graph.toneFor('main'));
   // A detached HEAD above main is tone 0 down to main, then main's.
   const detached = tonesOf(build('', true));
-  assert.deepEqual([detached.x2, detached.x1, detached.a, detached.z], [0, 0, graph.toneForName('main'), graph.toneForName('main')]);
+  assert.deepEqual([detached.x2, detached.x1, detached.a, detached.z], [0, 0, graph.toneFor('main'), graph.toneFor('main')]);
   assert.equal(detached.x2, 0);
   // First-parent mode follows the same rule.
   const firstParent = commits => tonesOf(commits.filter(commit => commit.hash !== 'y1'), { firstParent: true });
@@ -97,10 +97,10 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   assert.deepEqual(firstParent(build('feature/x')), { x2: expected.x2, x1: expected.x1, a: expected.a, z: expected.z });
   // A commit labelled with two branches: the checked-out one counts, else the first local one.
   const two = headNamed => [{ hash: 'c2', parentHashes: ['c1'], refs: [local('alpha'), headNamed ? headRef('zeta') : local('zeta')] }, { hash: 'c1', parentHashes: [] }];
-  assert.equal(tonesOf(two(true)).c2, graph.toneForName('zeta'), 'the head ref does not win');
-  assert.equal(tonesOf(two(false)).c2, graph.toneForName('alpha'));
+  assert.equal(tonesOf(two(true)).c2, graph.toneFor('zeta'), 'the head ref does not win');
+  assert.equal(tonesOf(two(false)).c2, graph.toneFor('alpha'));
   // A remote label counts after the local ones.
-  assert.equal(tonesOf([{ hash: 'r1', parentHashes: [], refs: [remote('origin/beta')] }]).r1, graph.toneForName('beta'));
+  assert.equal(tonesOf([{ hash: 'r1', parentHashes: [], refs: [remote('origin/beta')] }]).r1, graph.toneFor('beta'));
 }
 
 // Branches that diverged (plan 22, Codex review): main moved after feature/x was made, so the two meet at m1, which has
@@ -121,14 +121,14 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
     const model = graph.buildGraphModel(commits);
     return Object.fromEntries(commits.map((commit, index) => [commit.hash, model.rows[index].color]));
   };
-  const main = graph.toneForName('main');
-  const expected = { x2: graph.toneForName('feature/x'), m2: main, x1: graph.toneForName('feature/x'), y1: graph.toneForName('fix/y'), m1: main, m0: main };
+  const main = graph.toneFor('main');
+  const expected = { x2: graph.toneFor('feature/x'), m2: main, x1: graph.toneFor('feature/x'), y1: graph.toneFor('fix/y'), m1: main, m0: main };
   for (const headOn of ['main', 'feature/x', 'fix/y']) {
     assert.deepEqual(tonesOf(build(headOn)), expected, `with HEAD on ${headOn} the shared history changed colour`);
   }
   // The edges into the fork keep each child's tone; the line below it is main's.
   const checked = graph.buildGraphModel(build('feature/x'));
-  assert.equal(checked.rows[4].beforeColors[0], graph.toneForName('feature/x'), 'the edge from x1 into the fork is not feature/x\'s tone');
+  assert.equal(checked.rows[4].beforeColors[0], graph.toneFor('feature/x'), 'the edge from x1 into the fork is not feature/x\'s tone');
   assert.equal(checked.rows[4].parentColors[0], main, 'the edge below the fork is not main\'s tone');
   // master is a default branch too; without one, the alphabetically first name wins, on either checkout.
   const pair = (a, b, headOn) => [
@@ -136,8 +136,8 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
     { hash: 'b1', parentHashes: ['base'], refs: [ref(b, headOn)] },
     { hash: 'base', parentHashes: [] }
   ];
-  for (const headOn of ['master', 'feature/a']) assert.equal(tonesOf(pair('feature/a', 'master', headOn)).base, graph.toneForName('master'), `master lost with HEAD on ${headOn}`);
-  for (const headOn of ['feature/b', 'feature/a']) assert.equal(tonesOf(pair('feature/b', 'feature/a', headOn)).base, graph.toneForName('feature/a'), `the shared base changed with HEAD on ${headOn}`);
+  for (const headOn of ['master', 'feature/a']) assert.equal(tonesOf(pair('feature/a', 'master', headOn)).base, graph.toneFor('master'), `master lost with HEAD on ${headOn}`);
+  for (const headOn of ['feature/b', 'feature/a']) assert.equal(tonesOf(pair('feature/b', 'feature/a', headOn)).base, graph.toneFor('feature/a'), `the shared base changed with HEAD on ${headOn}`);
 }
 
 // A lane a merge opens keeps its tone when Load more brings the merged parent into the list.
@@ -148,26 +148,26 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   const firstPage = subject => [merge(subject), ...mainRest];
   const bothPages = subject => [merge(subject), ...mainRest.slice(0, 1), { hash: 'x2', parentHashes: ['m1'], refs: [local('feature/x')] }, mainRest[1]];
   const named = "Merge branch 'feature/x' into main";
-  assert.equal(edgeTone(firstPage(named)), graph.toneForName('feature/x'), 'a merge lane is not named by its subject');
+  assert.equal(edgeTone(firstPage(named)), graph.toneFor('feature/x'), 'a merge lane is not named by its subject');
   assert.equal(edgeTone(bothPages(named)), edgeTone(firstPage(named)), 'the merge lane changed tone after Load more');
   for (const [subject, name] of [["Merge remote-tracking branch 'origin/feature/x'", 'feature/x'], ['Merge pull request #12 from alice/feature/x', 'feature/x'], ["Merge branch 'feature/x'", 'feature/x']]) {
-    assert.equal(edgeTone(firstPage(subject)), graph.toneForName(name), subject);
+    assert.equal(edgeTone(firstPage(subject)), graph.toneFor(name), subject);
   }
   // A subject that names nothing: the parent's hash, the same on both pages, and never tone 0.
   const custom = 'Integrate the work';
-  assert.equal(edgeTone(firstPage(custom)), graph.toneForName('x2'));
+  assert.equal(edgeTone(firstPage(custom)), graph.toneFor('x2'));
   assert.equal(edgeTone(bothPages(custom)), edgeTone(firstPage(custom)), 'a merge lane with a custom subject changed tone after Load more');
   assert.notEqual(edgeTone(firstPage(custom)), 0);
 }
 
-// Tone helpers: stable, within 0-7; origin/HEAD and tags are not branches.
+// Tone helpers: stable, within 1 to the tone count; origin/HEAD and tags are not branches.
 {
-  assert.equal(graph.toneForName('feature/x'), graph.toneForName('feature/x'));
-  for (const name of ['a', 'main', 'feature/x', 'release/1.0', 'ü']) assert.ok(graph.toneForName(name) >= 0 && graph.toneForName(name) < 8);
+  assert.equal(graph.toneFor('feature/x'), graph.toneFor('feature/x'));
+  for (const name of ['a', 'main', 'feature/x', 'release/1.0', 'ü']) assert.ok(graph.toneFor(name) >= 1 && graph.toneFor(name) <= graph.getToneCount());
   // Tone 0 is HEAD's line. A branch name never takes it, or about one branch in eight (feature/x among
   // them) would look like the checked-out line.
   for (const name of ['feature/x', 'feature/dashboard', ...Array.from({ length: 200 }, (_, index) => `branch-${index}`)]) {
-    assert.notEqual(graph.toneForName(name), 0, `${name} took HEAD's tone`);
+    assert.notEqual(graph.toneFor(name), 0, `${name} took HEAD's tone`);
   }
   assert.equal(graph.branchNameOfRef(remote('origin/feature/x')), 'feature/x');
   assert.equal(graph.branchNameOfRef(local('feature/x')), 'feature/x');
@@ -196,7 +196,7 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
     { hash: 'm', parentHashes: ['r'], refs: [head] },
     { hash: 'r', parentHashes: [] }
   ];
-  assert.equal(graph.buildGraphModel(named).rows[0].color, graph.toneForName('alpha'), 'a remote label named the lane before a local one');
+  assert.equal(graph.buildGraphModel(named).rows[0].color, graph.toneFor('alpha'), 'a remote label named the lane before a local one');
 }
 
 // Segments: one id along a branch line from its start to where it merges or ends; another line, another id.
@@ -259,10 +259,10 @@ const rowOf = (model, commits, hash) => model.rows[commits.findIndex(commit => c
   assert.equal(model.laneCount, 1);
   assert.equal(new Set(model.rows.map(row => row.segment)).size, 1, 'the branch has more than one segment');
   // The tip's label colours it; the line switches to main's tone at the commit labelled main (plan 22, amended).
-  assert.deepEqual(model.rows.map(row => row.color), [graph.toneForName('feature/tip'), graph.toneForName('main'), graph.toneForName('main')], 'the line did not switch tone at the main label');
+  assert.deepEqual(model.rows.map(row => row.color), [graph.toneFor('feature/tip'), graph.toneFor('main'), graph.toneFor('main')], 'the line did not switch tone at the main label');
   // A chain without HEAD takes its tip's tone.
   const away = graph.buildGraphModel([{ hash: 't', parentHashes: ['u'], refs: [local('feature/t')] }, { hash: 'u', parentHashes: [] }], { firstParent: true });
-  assert.deepEqual(away.rows.map(row => row.color), [graph.toneForName('feature/t'), graph.toneForName('feature/t')]);
+  assert.deepEqual(away.rows.map(row => row.color), [graph.toneFor('feature/t'), graph.toneFor('feature/t')]);
   assert.equal(graph.buildGraphModel(commits).laneCount, 2, 'the normal view changed');
 }
 

@@ -1663,14 +1663,109 @@ button.reference-detail-item:hover { background: var(--bg-hover); }
 }
 
 .graph-edge { fill: none; stroke-width: 2.5; stroke-linecap: round; }
-.graph-lane-0 { stroke: var(--warning); --lane-color: var(--warning); }
-.graph-lane-1 { stroke: var(--accent); --lane-color: var(--accent); }
-.graph-lane-2 { stroke: #a48bf0; --lane-color: #a48bf0; }
-.graph-lane-3 { stroke: var(--info); --lane-color: var(--info); }
-.graph-lane-4 { stroke: var(--error); --lane-color: var(--error); }
-.graph-lane-5 { stroke: #d48fd5; --lane-color: #d48fd5; }
-.graph-lane-6 { stroke: #6fc2e8; --lane-color: #6fc2e8; }
-.graph-lane-7 { stroke: #a9c36b; --lane-color: #a9c36b; }
+/* Branch colours. --graph-tone-N is branch tone N (tone 0 is a detached HEAD's line); the host gives every branch of a
+   repository its own tone, and the theme (repositoryManager.history.colorTheme, body[data-graph-theme]) decides what the
+   tones look like. Every built-in variant has a contrast of at least 3:1 against its editor background and a minimum
+   distance between tones (src/test/branchColorsSmoke.js checks both). A custom palette sets --graph-tone-N on the body. */
+/* Default, dark (tones 1 to 7 are the colours of earlier versions) */
+body {
+  --graph-tone-0: #e5a547;
+  --graph-tone-1: #3cc7a6; --graph-tone-2: #a48bf0; --graph-tone-3: #8ba7f0; --graph-tone-4: #f07178;
+  --graph-tone-5: #d48fd5; --graph-tone-6: #6fc2e8; --graph-tone-7: #a9c36b; --graph-tone-8: #e97539;
+  --graph-tone-9: #feb699; --graph-tone-10: #a89700; --graph-tone-11: #31ab4d; --graph-tone-12: #1ca6ad;
+  --graph-tone-13: #01e8ee; --graph-tone-14: #e9d24e; --graph-tone-15: #fea9be; --graph-tone-16: #68eb8d;
+}
+/* Default, light */
+body.vscode-light {
+  --graph-tone-0: #b06d00;
+  --graph-tone-1: #009d7f; --graph-tone-2: #937bdf; --graph-tone-3: #6a88ce; --graph-tone-4: #de6169;
+  --graph-tone-5: #b572b6; --graph-tone-6: #3a94b8; --graph-tone-7: #78933e; --graph-tone-8: #772f3a;
+  --graph-tone-9: #095735; --graph-tone-10: #60578e; --graph-tone-11: #923804; --graph-tone-12: #544602;
+  --graph-tone-13: #006495; --graph-tone-14: #810082; --graph-tone-15: #e5591e; --graph-tone-16: #d20778;
+}
+/* Pastel, dark */
+body[data-graph-theme="pastel"] {
+  --graph-tone-0: #f0cf8a;
+  --graph-tone-1: #1bbef2; --graph-tone-2: #f493bc; --graph-tone-3: #74f2d6; --graph-tone-4: #e8d6fe;
+  --graph-tone-5: #f39a7d; --graph-tone-6: #8abe7a; --graph-tone-7: #39e6f5; --graph-tone-8: #fdc3c7;
+  --graph-tone-9: #c3e6c4; --graph-tone-10: #ce9fe6; --graph-tone-11: #7ebcb3; --graph-tone-12: #a2b0d8;
+  --graph-tone-13: #ffd4b9; --graph-tone-14: #b6b289; --graph-tone-15: #d4de8c; --graph-tone-16: #b0ddfe;
+}
+/* Pastel, light */
+body[data-graph-theme="pastel"].vscode-light {
+  --graph-tone-0: #a6741c;
+  --graph-tone-1: #3392d0; --graph-tone-2: #c170ab; --graph-tone-3: #1f9e6d; --graph-tone-4: #b85249;
+  --graph-tone-5: #8d80d4; --graph-tone-6: #75761b; --graph-tone-7: #2a9a96; --graph-tone-8: #c67750;
+  --graph-tone-9: #968b62; --graph-tone-10: #7f6a90; --graph-tone-11: #b67c7e; --graph-tone-12: #4870c1;
+  --graph-tone-13: #587a5a; --graph-tone-14: #b94c74; --graph-tone-15: #317b8f; --graph-tone-16: #729642;
+}
+/* Vivid, dark */
+body[data-graph-theme="vivid"] {
+  --graph-tone-0: #ffb000;
+  --graph-tone-1: #fc0efd; --graph-tone-2: #23fbad; --graph-tone-3: #fb5a3b; --graph-tone-4: #709f0b;
+  --graph-tone-5: #fde420; --graph-tone-6: #8d80fc; --graph-tone-7: #fe5172; --graph-tone-8: #ff7a1c;
+  --graph-tone-9: #34fe25; --graph-tone-10: #21be5f; --graph-tone-11: #b9a709; --graph-tone-12: #fa85f5;
+  --graph-tone-13: #b1d447; --graph-tone-14: #d18508; --graph-tone-15: #f253ac; --graph-tone-16: #bc70e7;
+}
+/* Vivid, light */
+body[data-graph-theme="vivid"].vscode-light {
+  --graph-tone-0: #b86e00;
+  --graph-tone-1: #4e13ea; --graph-tone-2: #06a13e; --graph-tone-3: #fe3251; --graph-tone-4: #2184fd;
+  --graph-tone-5: #a30710; --graph-tone-6: #e918ea; --graph-tone-7: #b20a7f; --graph-tone-8: #fd3a00;
+  --graph-tone-9: #9374fe; --graph-tone-10: #0556d0; --graph-tone-11: #c50747; --graph-tone-12: #8f46ba;
+  --graph-tone-13: #f24996; --graph-tone-14: #b44400; --graph-tone-15: #0b7f05; --graph-tone-16: #6a9900;
+}
+/* VS Code's high-contrast themes use Vivid, whichever theme is chosen */
+body.vscode-high-contrast,
+body[data-graph-theme].vscode-high-contrast {
+  --graph-tone-0: #ffb000;
+  --graph-tone-1: #fc0efd; --graph-tone-2: #23fbad; --graph-tone-3: #fb5a3b; --graph-tone-4: #709f0b;
+  --graph-tone-5: #fde420; --graph-tone-6: #8d80fc; --graph-tone-7: #fe5172; --graph-tone-8: #ff7a1c;
+  --graph-tone-9: #34fe25; --graph-tone-10: #21be5f; --graph-tone-11: #b9a709; --graph-tone-12: #fa85f5;
+  --graph-tone-13: #b1d447; --graph-tone-14: #d18508; --graph-tone-15: #f253ac; --graph-tone-16: #bc70e7;
+}
+/* High contrast, light */
+body.vscode-high-contrast-light,
+body[data-graph-theme].vscode-high-contrast-light {
+  --graph-tone-0: #b86e00;
+  --graph-tone-1: #4e13ea; --graph-tone-2: #06a13e; --graph-tone-3: #fe3251; --graph-tone-4: #2184fd;
+  --graph-tone-5: #a30710; --graph-tone-6: #e918ea; --graph-tone-7: #b20a7f; --graph-tone-8: #fd3a00;
+  --graph-tone-9: #9374fe; --graph-tone-10: #0556d0; --graph-tone-11: #c50747; --graph-tone-12: #8f46ba;
+  --graph-tone-13: #f24996; --graph-tone-14: #b44400; --graph-tone-15: #0b7f05; --graph-tone-16: #6a9900;
+}
+.graph-lane-0 { stroke: var(--graph-tone-0); --lane-color: var(--graph-tone-0); }
+.graph-lane-1 { stroke: var(--graph-tone-1, var(--graph-tone-1)); --lane-color: var(--graph-tone-1, var(--graph-tone-1)); }
+.graph-lane-2 { stroke: var(--graph-tone-2, var(--graph-tone-1)); --lane-color: var(--graph-tone-2, var(--graph-tone-1)); }
+.graph-lane-3 { stroke: var(--graph-tone-3, var(--graph-tone-1)); --lane-color: var(--graph-tone-3, var(--graph-tone-1)); }
+.graph-lane-4 { stroke: var(--graph-tone-4, var(--graph-tone-1)); --lane-color: var(--graph-tone-4, var(--graph-tone-1)); }
+.graph-lane-5 { stroke: var(--graph-tone-5, var(--graph-tone-1)); --lane-color: var(--graph-tone-5, var(--graph-tone-1)); }
+.graph-lane-6 { stroke: var(--graph-tone-6, var(--graph-tone-1)); --lane-color: var(--graph-tone-6, var(--graph-tone-1)); }
+.graph-lane-7 { stroke: var(--graph-tone-7, var(--graph-tone-1)); --lane-color: var(--graph-tone-7, var(--graph-tone-1)); }
+.graph-lane-8 { stroke: var(--graph-tone-8, var(--graph-tone-1)); --lane-color: var(--graph-tone-8, var(--graph-tone-1)); }
+.graph-lane-9 { stroke: var(--graph-tone-9, var(--graph-tone-1)); --lane-color: var(--graph-tone-9, var(--graph-tone-1)); }
+.graph-lane-10 { stroke: var(--graph-tone-10, var(--graph-tone-1)); --lane-color: var(--graph-tone-10, var(--graph-tone-1)); }
+.graph-lane-11 { stroke: var(--graph-tone-11, var(--graph-tone-1)); --lane-color: var(--graph-tone-11, var(--graph-tone-1)); }
+.graph-lane-12 { stroke: var(--graph-tone-12, var(--graph-tone-1)); --lane-color: var(--graph-tone-12, var(--graph-tone-1)); }
+.graph-lane-13 { stroke: var(--graph-tone-13, var(--graph-tone-1)); --lane-color: var(--graph-tone-13, var(--graph-tone-1)); }
+.graph-lane-14 { stroke: var(--graph-tone-14, var(--graph-tone-1)); --lane-color: var(--graph-tone-14, var(--graph-tone-1)); }
+.graph-lane-15 { stroke: var(--graph-tone-15, var(--graph-tone-1)); --lane-color: var(--graph-tone-15, var(--graph-tone-1)); }
+.graph-lane-16 { stroke: var(--graph-tone-16, var(--graph-tone-1)); --lane-color: var(--graph-tone-16, var(--graph-tone-1)); }
+.graph-lane-17 { stroke: var(--graph-tone-17, var(--graph-tone-1)); --lane-color: var(--graph-tone-17, var(--graph-tone-1)); }
+.graph-lane-18 { stroke: var(--graph-tone-18, var(--graph-tone-1)); --lane-color: var(--graph-tone-18, var(--graph-tone-1)); }
+.graph-lane-19 { stroke: var(--graph-tone-19, var(--graph-tone-1)); --lane-color: var(--graph-tone-19, var(--graph-tone-1)); }
+.graph-lane-20 { stroke: var(--graph-tone-20, var(--graph-tone-1)); --lane-color: var(--graph-tone-20, var(--graph-tone-1)); }
+.graph-lane-21 { stroke: var(--graph-tone-21, var(--graph-tone-1)); --lane-color: var(--graph-tone-21, var(--graph-tone-1)); }
+.graph-lane-22 { stroke: var(--graph-tone-22, var(--graph-tone-1)); --lane-color: var(--graph-tone-22, var(--graph-tone-1)); }
+.graph-lane-23 { stroke: var(--graph-tone-23, var(--graph-tone-1)); --lane-color: var(--graph-tone-23, var(--graph-tone-1)); }
+.graph-lane-24 { stroke: var(--graph-tone-24, var(--graph-tone-1)); --lane-color: var(--graph-tone-24, var(--graph-tone-1)); }
+.graph-lane-25 { stroke: var(--graph-tone-25, var(--graph-tone-1)); --lane-color: var(--graph-tone-25, var(--graph-tone-1)); }
+.graph-lane-26 { stroke: var(--graph-tone-26, var(--graph-tone-1)); --lane-color: var(--graph-tone-26, var(--graph-tone-1)); }
+.graph-lane-27 { stroke: var(--graph-tone-27, var(--graph-tone-1)); --lane-color: var(--graph-tone-27, var(--graph-tone-1)); }
+.graph-lane-28 { stroke: var(--graph-tone-28, var(--graph-tone-1)); --lane-color: var(--graph-tone-28, var(--graph-tone-1)); }
+.graph-lane-29 { stroke: var(--graph-tone-29, var(--graph-tone-1)); --lane-color: var(--graph-tone-29, var(--graph-tone-1)); }
+.graph-lane-30 { stroke: var(--graph-tone-30, var(--graph-tone-1)); --lane-color: var(--graph-tone-30, var(--graph-tone-1)); }
+.graph-lane-31 { stroke: var(--graph-tone-31, var(--graph-tone-1)); --lane-color: var(--graph-tone-31, var(--graph-tone-1)); }
+.graph-lane-32 { stroke: var(--graph-tone-32, var(--graph-tone-1)); --lane-color: var(--graph-tone-32, var(--graph-tone-1)); }
 /* A commit: a filled circle (18px with its ring) in its line's tone, holding the author's initials. */
 .graph-node { fill: color-mix(in srgb, var(--lane-color) 85%, transparent); stroke-width: 2; }
 /* HEAD: a heavier ring. */
@@ -1718,7 +1813,7 @@ body.vscode-high-contrast .history-row.row-tint.active { background: transparent
 .history-subject:focus-visible { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .history-author { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); }
 .history-author-name { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
-/* The author's initials in a circle; one person keeps one tone (toneForName). */
+/* The author's initials in a circle; one person keeps one tone (toneFor). */
 .author-avatar {
   display: inline-grid;
   flex: none;
