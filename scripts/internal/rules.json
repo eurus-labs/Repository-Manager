@@ -1,0 +1,35 @@
+{
+  "_comment": "Rules for scripts/internal/export.js. Public repository only: neither this file nor export.js ships in the copy. Replacements run file-scoped first, then longest first; a rule that matches nothing fails the export unless it is optional.",
+  "leakTerms": ["eurus", "Eurus7895", "56497078", "hoang", "musubi"],
+  "remove": [
+    "docs/plans/",
+    "docs/agent-harness.md",
+    ".claude/settings.json",
+    "scripts/internal/export.js",
+    "scripts/internal/rules.json"
+  ],
+  "move": {
+    "scripts/internal/internal.config.example.json": "internal.config.example.json"
+  },
+  "edits": [
+    { "file": "CHANGELOG.md", "op": "keepReleases", "count": 1 },
+    { "file": "AGENTS.md", "op": "removeLines", "containing": "Use the skills from [eurus-labs/Skills]" }
+  ],
+  "replacements": [
+    { "files": ["src/test/studioSkillsSmoke.js"], "from": "eurus-labs/skills", "to": "example-org/skills" },
+    { "files": ["src/test/uiSnapshots.js"], "from": "[\"EU\",\"EU\",\"TH\"]", "to": "[\"TU\",\"TU\",\"TH\"]" },
+    { "files": ["package.json"], "from": "\"publisher\": \"repository-manager\"", "to": "\"publisher\": \"{{PUBLISHER}}\"" },
+    { "from": " When one session plans and another codes, write the plan with `write-plan` and hand it off with `coder-handoff`, both from the `reasoning` plugin of eurus-labs/Skills.", "to": "" },
+    { "from": "https://github.com/eurus-labs/Repository-Manager/issues", "to": "{{REPO_URL}}/issues" },
+    { "from": "https://github.com/eurus-labs/Repository-Manager/releases", "to": "{{REPO_URL}}/releases" },
+    { "from": "https://github.com/eurus-labs/Repository-Manager#readme", "to": "{{REPO_URL}}#readme" },
+    { "from": "https://github.com/eurus-labs/Repository-Manager", "to": "{{REPO_URL}}" },
+    { "from": "eurus-labs/skills", "to": "{{SKILLS_REPO}}" },
+    { "from": "eurus@example.com", "to": "test@example.com" },
+    { "from": "Eurus Unit", "to": "Test User" },
+    { "from": "Thanh Hoang", "to": "Tess Hart" },
+    { "from": "Musubi's LMRouter", "to": "the reference LMRouter" },
+    { "from": "eurus-labs", "to": "{{ORG}}", "optional": true },
+    { "from": "Eurus7895", "to": "{{ORG}}", "optional": true }
+  ]
+}

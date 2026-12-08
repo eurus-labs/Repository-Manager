@@ -15,3 +15,6 @@ ui-snapshots/**
 AGENTS.md
 .claude/**
 .verify/**
+scripts/**
+.internal/**
+internal.config*.json

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A script exports an internal copy with placeholders for project links, filled from a config file (`docs/internal-version.md`).
+
 ## [3.15.0] - 2026-12-07
 
 ### Added
