@@ -102,7 +102,7 @@ try {
   const headings = read(plain, 'CHANGELOG.md').split('\n').filter(line => line.startsWith('## ['));
   assert.equal(headings.length, 2, `the changelog keeps [Unreleased] and the newest release, not ${headings}`);
   assert.match(headings[0], /^## \[Unreleased\]/);
-  assert.match(headings[1], new RegExp(`^## \\[${readJson(clone, 'package.json').version.replace(/\./g, '\\.')}\\]`));
+  assert.match(headings[1], new RegExp(`^## \\[${readJson(clone, 'package.json').version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]`));
   assert.ok(!/^- Use the skills from/m.test(read(plain, 'AGENTS.md')), 'the Skills bullet is gone');
   assert.ok(read(plain, 'package.json').includes(`${placeholder('REPO_URL')}/issues`), 'bugs.url is the repository URL and /issues');
   assert.equal(readJson(plain, '.internal/manifest.json').templates.includes('package.json'), true);
