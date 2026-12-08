@@ -66,6 +66,7 @@ its state on each side, and one set of messages between them.
 Existing write services remain separate:
 
 - `BranchService`: create, checkout, pull, push, fetch, and delete branches. Push uses the branch's own remote (`branch.<name>.remote`, else `origin`) and refuses a detached HEAD with a message instead of a Git error. Push after creating a branch (Confirm & Push) pushes that branch by name, says for each repository that failed why, and reloads the history of those pushed so their new remote branch shows.
+- `WorktreeService`: reads the linked worktrees of the workspace's repository (`git worktree list --porcelain -z`): real path, branch and Git directory. It skips the main worktree, the workspace's own worktree, bare entries, and prunable or missing folders, and describes each with the same single `status --porcelain=v2` read as a submodule (at most four at a time). `GitOperations.listRepositories()` lists the parent, its submodules, then these worktrees (`SubmoduleInfo.worktree`, `path` relative to the workspace root, such as `../repo.worktrees/x`); `refreshWorktrees()` hands the listed paths to `GitCommandService`.
 - `SubmoduleService`: discover linked repositories and perform submodule-specific synchronization. Each repository's status carries `changeCounts` (staged, modified, untracked, conflicted) from the same `status --porcelain=v2` call.
 - `CommitService`: the commit dialog's working-tree changes, previews and commits, plus legacy recent-commit operations and remotes.
 
@@ -120,7 +121,8 @@ This avoids loading every commit and patch when the panel opens, keeps the exten
 ## Safety and limits
 
 - Git arguments are passed through `execFile`; they are never concatenated into a shell command.
-- Repository paths must stay inside the active workspace.
+- Repository paths must stay inside the active workspace. The one exception is a linked worktree of the workspace's repository: a path outside the workspace is accepted only when its real path equals a worktree from the most recent `git worktree list`. The list is shared by every `GitCommandService` of that workspace (a static map keyed by the workspace's real path), so handlers that make their own instance see it. `..` tricks, unlisted folders and removed worktrees are refused; `ChangeDocumentProvider` applies the same rule to the roots of diff documents.
+- The workspace's own repository hides the linked worktrees inside it from its status and change list (`:(exclude,literal)<path>`), so a worktree folder is not one untracked change that Commit All could record as an embedded repository.
 - File paths must be repository-relative.
 - Revisions are resolved with `git rev-parse --verify <revision>^{commit}` before use.
 - History commands use a 15-second timeout and bounded result counts.
@@ -128,4 +130,4 @@ This avoids loading every commit and patch when the panel opens, keeps the exten
 
 ## Follow-up adapters
 
-The architecture leaves separate slots for `WorkingTreeService`, `ReflogService`, `WorktreeService`, and a GitHub pull-request adapter. These should be added as independent read services when their dashboard views are implemented; they should not be folded into `HistoryService` or `GitOperations`.
+`WorktreeService` is implemented (read-only: it lists worktrees and never creates, removes or prunes them). The architecture leaves separate slots for `WorkingTreeService`, `ReflogService`, and a GitHub pull-request adapter. These should be added as independent read services when their dashboard views are implemented; they should not be folded into `HistoryService` or `GitOperations`.

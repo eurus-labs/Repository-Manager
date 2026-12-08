@@ -117,6 +117,8 @@ export class RepositoryManagerPanel {
   private _actionsInFlight = 0;
   private readonly _liveChanges: LiveChanges;
   private _fileWatcher?: vscode.FileSystemWatcher;
+  private _worktreeWatchers: vscode.FileSystemWatcher[] = [];
+  private _worktreeWatchKey = '[]';
 
   /** `preserveFocus` keeps the keyboard where it is, as when the Side Bar opens the dashboard. */
   public static createOrShow(extensionUri: vscode.Uri, workspaceRoot: string, workspaceState?: vscode.Memento, preserveFocus = false) {
@@ -267,7 +269,7 @@ export class RepositoryManagerPanel {
       canRefresh: () => (this._panel.visible || Boolean(RepositoryManagerLauncher.current?.visible)) && this._actionsInFlight === 0,
       setTimer: (callback, ms) => setTimeout(callback, ms),
       clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
-      ignored: paths => ignoredPaths(paths, this._workspaceRoot)
+      ignored: paths => ignoredPaths(paths, this._workspaceRoot, undefined, this._gitOps.getWorktreeFolders().map(worktree => worktree.path))
     });
     // The watcher exists only while the setting is on: with it off, no file event reaches the extension.
     const watchFiles = () => {
@@ -288,7 +290,7 @@ export class RepositoryManagerPanel {
       if (event.affectsConfiguration(`repositoryManager.${ASK_BEFORE_SENDING_KEY}`) ||
           event.affectsConfiguration('repositoryManager.review.confirmBeforeSending')) { void this._postCopilotSettings(); }
     }, null, this._disposables);
-    this._disposables.push({ dispose: () => { this._fileWatcher?.dispose(); this._liveChanges.dispose(); } });
+    this._disposables.push({ dispose: () => { this._fileWatcher?.dispose(); this._worktreeWatchers.forEach(watcher => watcher.dispose()); this._liveChanges.dispose(); } });
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('repositoryManager.autoFetch')
         || event.affectsConfiguration('repositoryManager.autoFetchInterval')) {
@@ -454,11 +456,37 @@ export class RepositoryManagerPanel {
     return { scriptUris, styleUri };
   }
 
-  /** Parent repository first, then linked repositories. */
+  /** Parent repository first, then its submodules, then its linked worktrees. */
   private async _listRepositories(gitOps: GitOperations = this._gitOps) {
-    const submodules = await gitOps.getSubmodules();
-    const parentRepo = await gitOps.getParentRepoInfo();
-    return parentRepo ? [parentRepo, ...submodules] : submodules;
+    const repositories = await gitOps.listRepositories();
+    if (gitOps === this._gitOps) { this._watchWorktrees(gitOps); }
+    return repositories;
+  }
+
+  /**
+   * Edits in a worktree inside the workspace already reach the `**\/*` watcher. A worktree outside
+   * it, and its Git directory (index and HEAD), get their own watchers, recreated when the set changes.
+   */
+  private _watchWorktrees(gitOps: GitOperations): void {
+    const live = vscode.workspace.getConfiguration('repositoryManager').get<boolean>('liveChanges', true);
+    const root = path.resolve(this._workspaceRoot);
+    const inside = (folder: string) => { const relative = path.relative(root, folder); return !relative.startsWith('..') && !path.isAbsolute(relative); };
+    // A worktree outside the workspace, and its Git directory (index, HEAD): that one is usually under
+    // the repository's own .git, inside the workspace, but only an outside worktree needs it watched.
+    const folders = live ? [...new Set(gitOps.getWorktreeFolders().filter(worktree => !inside(worktree.path))
+      .flatMap(worktree => [worktree.path, worktree.gitDir]).filter(Boolean))].sort() : [];
+    const key = JSON.stringify(folders);
+    if (key === this._worktreeWatchKey) { return; }
+    this._worktreeWatchKey = key;
+    for (const watcher of this._worktreeWatchers) { watcher.dispose(); }
+    this._worktreeWatchers = folders.map(folder => {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folder), '**/*'));
+      const onFileEvent = (uri: vscode.Uri) => this._liveChanges.notify(uri.fsPath);
+      watcher.onDidChange(onFileEvent);
+      watcher.onDidCreate(onFileEvent);
+      watcher.onDidDelete(onFileEvent);
+      return watcher;
+    });
   }
 
   private async _update(fullRefresh: boolean = true) {

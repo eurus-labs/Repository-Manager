@@ -6,7 +6,7 @@
  * repository, the commit by its full hash and the path, so the same URI always holds the same text
  * and a tab VS Code restores after a reload still shows it. An empty ref stands for "no file" (an
  * added file's left side, a deleted file's right side). Only full hashes and repositories inside an
- * open workspace folder are read, so a URI made up elsewhere cannot run Git anywhere else.
+ * open workspace folder, or a linked worktree the dashboard listed, are read, so a URI made up elsewhere cannot run Git anywhere else.
  */
 
 import * as vscode from 'vscode';
@@ -42,7 +42,7 @@ export class ChangeDocumentProvider implements vscode.TextDocumentContentProvide
     try { query = JSON.parse(uri.query); } catch { return ''; }
     const { root, ref, path: filePath } = query || {};
     if (typeof root !== 'string' || typeof ref !== 'string' || typeof filePath !== 'string') { return ''; }
-    if (!FULL_SHA.test(ref) || !isInWorkspace(root, this.workspaceFolders())) { return ''; }
+    if (!FULL_SHA.test(ref) || !(isInWorkspace(root, this.workspaceFolders()) || GitCommandService.isListedWorktree(root))) { return ''; }
     const git = new GitCommandService(root);
     let file: string;
     try { file = git.resolveFilePath(filePath); } catch { return ''; }

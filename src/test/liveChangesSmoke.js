@@ -36,6 +36,12 @@ async function checkIgnoredPaths() {
     // Each file against its own repository's .gitignore; a tracked file that matches still shows.
     assert.deepEqual([...ignored].sort(), [at('b.log'), at('lib', 'dist', 'x.js'), at('out'), at('out', 'a.js')].sort());
     await assert.rejects(ignoredPaths([path.join(base, 'elsewhere.txt')], root), /Not in a repository/);
+    // A linked worktree outside the workspace is checked against its own .gitignore once it is named.
+    git(root, 'worktree', 'add', '-q', '../wt', '-b', 'wt');
+    mkdirSync(path.join(base, 'wt', 'out'));
+    const outsideFiles = [path.join(base, 'wt', 'out', 'a.js'), path.join(base, 'wt', 'src.ts')];
+    await assert.rejects(ignoredPaths(outsideFiles, root), /Not in a repository/);
+    assert.deepEqual([...await ignoredPaths(outsideFiles, root, 10000, [path.join(base, 'wt')])], [outsideFiles[0]]);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -177,6 +183,31 @@ async function main() {
   await advance(800);
   assert.equal(refreshes - before, 4, 'a huge batch was not refreshed');
   filtered.dispose();
+
+  // A worktree outside the workspace: an edit under its folder, and a change to its own index under
+  // the parent's .git/worktrees/<name>/, each cause one refresh (the panel's extra watchers feed notify).
+  let worktreeRefreshes = 0;
+  const watching = new LiveChanges({
+    refresh: () => { worktreeRefreshes++; return Promise.resolve(); },
+    canRefresh: () => true,
+    setTimer: (callback, ms) => { const id = next++; timers.set(id, { callback, at: now + ms }); return id; },
+    clearTimer: id => timers.delete(id),
+    now: () => now
+  }, 800);
+  watching.notify('/outside/repo.worktrees/x/src/a.ts');
+  await advance(800);
+  assert.equal(worktreeRefreshes, 1, 'an edit in an outside worktree did not refresh');
+  await advance(2000);
+  watching.notify('/w/.git/worktrees/x/index');
+  await advance(800);
+  assert.equal(worktreeRefreshes, 2, 'the worktree index did not refresh');
+  await advance(2000);
+  // Its Git directory's churn (lock files, logs) still does not.
+  watching.notify('/w/.git/worktrees/x/index.lock');
+  watching.notify('/w/.git/worktrees/x/logs/HEAD');
+  await advance(2000);
+  assert.equal(worktreeRefreshes, 2);
+  watching.dispose();
 
   // Disposed: nothing more.
   live.notify('/w/a.ts');

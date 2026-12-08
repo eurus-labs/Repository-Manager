@@ -5,6 +5,7 @@
 
 import { execFile, spawn } from 'child_process';
 import * as path from 'path';
+import { realpathSync } from 'fs';
 
 /** A request was replaced by a newer one before it finished; nobody is waiting for its answer. */
 export class SupersededError extends Error {
@@ -25,11 +26,58 @@ function gitEnvironment(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
+/** A path as the file system names it (links resolved); the path itself when it does not exist. */
+function realPath(target: string): string {
+  try { return realpathSync(target); } catch { return path.resolve(target); }
+}
+
 export class GitCommandService {
+  /**
+   * The linked worktrees of each workspace, from the most recent listing, by the workspace's real
+   * path. Shared by every instance of a workspace, so a handler's own `new GitCommandService(root)`
+   * sees what the dashboard listed.
+   */
+  private static readonly linkedWorktrees = new Map<string, Set<string>>();
+
   /** Told about every Git process when set (repositoryManager.debug.timings); nothing else uses it. */
   static observer?: (timing: GitCommandTiming) => void;
 
   constructor(protected workspaceRoot: string) {}
+
+  /** Replaces the linked worktrees that paths outside the workspace may name (real paths). */
+  setLinkedWorktrees(worktrees: string[]): void {
+    GitCommandService.linkedWorktrees.set(realPath(this.workspaceRoot), new Set(worktrees.map(realPath)));
+  }
+
+  /** Real paths of the linked worktrees from the most recent listing. */
+  getLinkedWorktrees(): string[] {
+    return [...(GitCommandService.linkedWorktrees.get(realPath(this.workspaceRoot)) || [])];
+  }
+
+  /** Whether a folder is a linked worktree that some workspace listed (an exact match by real path). */
+  static isListedWorktree(folder: string): boolean {
+    const real = realPath(folder);
+    for (const worktrees of GitCommandService.linkedWorktrees.values()) {
+      if (worktrees.has(real)) { return true; }
+    }
+    return false;
+  }
+
+  /**
+   * Pathspecs that hide the linked worktrees inside the workspace from the parent's status: Git
+   * would list each as one untracked folder, and Commit All could record it as an embedded repository.
+   */
+  worktreeExcludes(): string[] {
+    const root = realPath(this.workspaceRoot);
+    const excludes: string[] = [];
+    for (const worktree of this.getLinkedWorktrees()) {
+      const relative = path.relative(root, worktree);
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+        excludes.push(`:(exclude,literal)${relative.split(path.sep).join('/')}`);
+      }
+    }
+    return excludes;
+  }
 
   /**
    * Execute a git command and return the output
@@ -115,6 +163,8 @@ export class GitCommandService {
     const resolved = path.resolve(root, repositoryPath);
     const relative = path.relative(root, resolved);
     if (relative.startsWith('..') || path.isAbsolute(relative)) {
+      // Outside the workspace only a listed linked worktree is a repository of it, by its exact path.
+      if (this.getLinkedWorktrees().includes(realPath(resolved))) { return resolved; }
       throw new Error(`Repository path escapes the workspace: ${repositoryPath}`);
     }
 
