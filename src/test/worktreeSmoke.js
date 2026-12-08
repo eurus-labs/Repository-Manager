@@ -22,6 +22,7 @@ Module._load = function (request, parent, isMain) {
 };
 const { GitOperations } = require('../../out/gitOperations.js');
 const { ChangeDocumentProvider, changeDocumentUri } = require('../../out/changeDocuments.js');
+const { WorktreeService, parseWorktreeList, parseWorktreeListLines } = require('../../out/services/worktreeService.js');
 Module._load = originalLoad;
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'repository-manager-worktrees-'));
@@ -152,6 +153,83 @@ async function main() {
     assert.equal(detachedRow.status, 'detached');
     const linkedOps = new GitOperations(path.join(base, 'detached-wt'));
     assert.deepEqual((await linkedOps.listRepositories()).map(item => item.path), ['.'], 'the workspace\'s own worktree and the main one are not rows');
+
+    // --- Git before 2.36 has no `-z` for `worktree list` (README promises 2.20+) ---------------------
+    const nulForm = 'worktree /r/main\0HEAD aaa\0branch refs/heads/main\0\0worktree /r/wt one\0HEAD bbb\0branch refs/heads/feat/x\0\0'
+      + 'worktree /r/bare\0bare\0\0worktree /r/gone\0HEAD ccc\0detached\0prunable gitdir file points to non-existent location\0\0';
+    const lineForm = 'worktree /r/main\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/wt one\nHEAD bbb\nbranch refs/heads/feat/x\n\n'
+      + 'worktree /r/bare\nbare\n\nworktree /r/gone\nHEAD ccc\ndetached\nprunable gitdir file points to non-existent location\n\n';
+    const expectedEntries = [
+      { path: '/r/main', branch: 'main', bare: false, prunable: false },
+      { path: '/r/wt one', branch: 'feat/x', bare: false, prunable: false },
+      { path: '/r/bare', branch: '', bare: true, prunable: false },
+      { path: '/r/gone', branch: '', bare: false, prunable: true }
+    ];
+    assert.deepEqual(parseWorktreeList(nulForm), expectedEntries);
+    assert.deepEqual(parseWorktreeListLines(lineForm), expectedEntries);
+    // Git quotes an unusual path in the newline form (C-style, octal bytes).
+    assert.equal(parseWorktreeListLines('worktree "/r/caf\\303\\251 \\"q\\""\nHEAD a\n\n')[0].path, '/r/café "q"');
+    {
+      const fallbackRoot = repository('oldgit');
+      git(fallbackRoot, 'worktree', 'add', '-q', '../oldgit-wt', '-b', 'old');
+      const { GitCommandService } = require('../../out/services/gitCommandService.js');
+      const gitCmd = new GitCommandService(fallbackRoot);
+      const calls = [];
+      const realRaw = gitCmd.execGitRaw.bind(gitCmd);
+      gitCmd.execGitRaw = async (args, ...rest) => {
+        calls.push(args.join(' '));
+        if (args.includes('-z')) { throw new Error('error: unknown switch `z\''); }
+        return realRaw(args, ...rest);
+      };
+      const listed = await new WorktreeService(gitCmd, {}).list();
+      assert.deepEqual(listed.map(item => [item.relativePath, item.branch]), [['../oldgit-wt', 'old']], calls.join(' | '));
+      assert.deepEqual(calls.filter(call => call.startsWith('worktree')), ['worktree list --porcelain -z', 'worktree list --porcelain']);
+      // With `-z` accepted, the fallback is not used.
+      const modern = new GitCommandService(fallbackRoot);
+      const modernCalls = [];
+      const modernRaw = modern.execGitRaw.bind(modern);
+      modern.execGitRaw = async (args, ...rest) => { modernCalls.push(args.join(' ')); return modernRaw(args, ...rest); };
+      assert.equal((await new WorktreeService(modern, {}).list()).length, 1);
+      assert.deepEqual(modernCalls.filter(call => call.startsWith('worktree')), ['worktree list --porcelain -z']);
+    }
+
+    // --- A workspace opened through a symlink ---------------------------------------------------------
+    {
+      const realBase = path.join(base, 'real-side');
+      fs.mkdirSync(realBase);
+      const realRepo = path.join(realBase, 'proj');
+      fs.mkdirSync(realRepo);
+      git(realRepo, 'init', '-q', '-b', 'main');
+      write(realRepo, 'a.txt', 'a\n');
+      git(realRepo, 'add', '.');
+      git(realRepo, 'commit', '-qm', 'base');
+      git(realRepo, 'worktree', 'add', '-q', '../proj-wt', '-b', 'sym');
+      write(path.join(realBase, 'proj-wt'), 'a.txt', 'changed\n');
+      const linkDir = path.join(base, 'link-side');
+      fs.mkdirSync(linkDir);
+      const link = path.join(linkDir, 'proj');
+      fs.symlinkSync(realRepo, link);
+      const linkOps = new GitOperations(link);
+      const rows = await linkOps.listRepositories();
+      assert.deepEqual(rows.map(item => item.path), ['.', '../proj-wt']);
+      assert.equal(linkOps.resolveRepositoryPath('../proj-wt'), fs.realpathSync(path.join(realBase, 'proj-wt')));
+      assert.deepEqual(names(await linkOps.getWorkingTreeChanges('../proj-wt')), ['a.txt']);
+      assert.throws(() => linkOps.resolveRepositoryPath('../other'), /escapes the workspace/);
+    }
+
+    // --- A diff tab restored before the dashboard listed worktrees ------------------------------------
+    {
+      const reloaded = repository('reloaded');
+      git(reloaded, 'worktree', 'add', '-q', '../reloaded-wt', '-b', 'rl');
+      const reloadedWt = path.join(base, 'reloaded-wt');
+      const reloadedHead = git(reloadedWt, 'rev-parse', 'HEAD');
+      const early = new ChangeDocumentProvider(() => [reloaded]);
+      assert.equal(await early.provideTextDocumentContent(changeDocumentUri(reloadedWt, reloadedHead, 'a.txt')), 'a\n', 'restored tab is empty');
+      // Still only an exact listed worktree: another repository, or a folder inside the worktree, is refused.
+      const unlisted = repository('reloaded-stranger');
+      assert.equal(await early.provideTextDocumentContent(changeDocumentUri(unlisted, git(unlisted, 'rev-parse', 'HEAD'), 'a.txt')), '');
+      assert.equal(await early.provideTextDocumentContent(changeDocumentUri(path.join(reloadedWt, 'sub'), reloadedHead, 'a.txt')), '');
+    }
 
     // --- Listing time with 10 worktrees ----------------------------------------------------------
     const many = repository('many');

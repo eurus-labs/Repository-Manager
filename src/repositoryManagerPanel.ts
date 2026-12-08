@@ -285,7 +285,7 @@ export class RepositoryManagerPanel {
     };
     watchFiles();
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('repositoryManager.liveChanges')) { watchFiles(); }
+      if (event.affectsConfiguration('repositoryManager.liveChanges')) { watchFiles(); this._watchWorktrees(this._gitOps); }
       // The settings menu shows the choice made anywhere, also in the Settings editor.
       if (event.affectsConfiguration(`repositoryManager.${ASK_BEFORE_SENDING_KEY}`) ||
           event.affectsConfiguration('repositoryManager.review.confirmBeforeSending')) { void this._postCopilotSettings(); }
@@ -350,7 +350,8 @@ export class RepositoryManagerPanel {
         if (this._messagesInFlight > 0 || gitOps !== this._gitOps) {
           return;
         }
-        if (repository.status !== 'uninitialized') {
+        // A linked worktree shares the parent's remotes, so the parent's fetch already updates it.
+        if (repository.status !== 'uninitialized' && !repository.worktree) {
           await gitOps.fetchInBackground(repository.path).catch(() => undefined);
         }
       }

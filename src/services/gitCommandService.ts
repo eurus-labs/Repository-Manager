@@ -164,7 +164,9 @@ export class GitCommandService {
     const relative = path.relative(root, resolved);
     if (relative.startsWith('..') || path.isAbsolute(relative)) {
       // Outside the workspace only a listed linked worktree is a repository of it, by its exact path.
-      if (this.getLinkedWorktrees().includes(realPath(resolved))) { return resolved; }
+      // Rows name it relative to the workspace's real path, so resolve against that, not a symlink to it.
+      const canonical = path.resolve(realPath(root), repositoryPath);
+      if (this.getLinkedWorktrees().includes(realPath(canonical))) { return canonical; }
       throw new Error(`Repository path escapes the workspace: ${repositoryPath}`);
     }
 

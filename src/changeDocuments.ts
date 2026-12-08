@@ -13,6 +13,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { existsSync, statSync } from 'fs';
 import { GitCommandService } from './services/gitCommandService';
+import { GitOperations } from './gitOperations';
 import { WorkingTreeChange } from './types';
 
 export const CHANGE_DOCUMENT_SCHEME = 'repository-manager-git';
@@ -37,12 +38,25 @@ export function isInWorkspace(fsPath: string, folders: readonly string[]): boole
 export class ChangeDocumentProvider implements vscode.TextDocumentContentProvider {
   constructor(private readonly workspaceFolders: () => readonly string[]) {}
 
+  /**
+   * Whether `root` is a linked worktree of an open workspace folder. After a reload VS Code restores
+   * a diff tab before the dashboard has listed worktrees, so an unlisted folder triggers one listing
+   * per workspace folder; only an exact listed worktree is admitted.
+   */
+  private async isWorktreeOfWorkspace(root: string): Promise<boolean> {
+    if (GitCommandService.isListedWorktree(root)) { return true; }
+    for (const folder of this.workspaceFolders()) {
+      await new GitOperations(folder).refreshWorktrees().catch(() => undefined);
+    }
+    return GitCommandService.isListedWorktree(root);
+  }
+
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     let query: { root?: unknown; ref?: unknown; path?: unknown };
     try { query = JSON.parse(uri.query); } catch { return ''; }
     const { root, ref, path: filePath } = query || {};
     if (typeof root !== 'string' || typeof ref !== 'string' || typeof filePath !== 'string') { return ''; }
-    if (!FULL_SHA.test(ref) || !(isInWorkspace(root, this.workspaceFolders()) || GitCommandService.isListedWorktree(root))) { return ''; }
+    if (!FULL_SHA.test(ref) || !(isInWorkspace(root, this.workspaceFolders()) || await this.isWorktreeOfWorkspace(root))) { return ''; }
     const git = new GitCommandService(root);
     let file: string;
     try { file = git.resolveFilePath(filePath); } catch { return ''; }

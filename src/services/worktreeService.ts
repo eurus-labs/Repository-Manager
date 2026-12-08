@@ -45,6 +45,32 @@ export function parseWorktreeList(output: string): Array<{ path: string; branch:
   return entries;
 }
 
+/** Git quotes a path with unusual characters in the newline form: `"..."` with C escapes and octal bytes. */
+function unquoteGitPath(value: string): string {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) { return value; }
+  const bytes: number[] = [];
+  const escapes: Record<string, number> = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, '\\': 92 };
+  const inner = value.slice(1, -1);
+  for (let index = 0; index < inner.length; index++) {
+    const char = inner[index];
+    if (char !== '\\') { bytes.push(...Buffer.from(char, 'utf8')); continue; }
+    const octal = /^[0-7]{3}/.exec(inner.slice(index + 1));
+    if (octal) { bytes.push(parseInt(octal[0], 8)); index += 3; }
+    else if (inner[index + 1] in escapes) { bytes.push(escapes[inner[index + 1]]); index++; }
+    else { bytes.push(92); }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/**
+ * `git worktree list --porcelain` without `-z` (Git before 2.36): one field per line, a blank line
+ * between worktrees. A path that contains a newline cannot be told apart here; `-z` is preferred.
+ */
+export function parseWorktreeListLines(output: string): Array<{ path: string; branch: string; bare: boolean; prunable: boolean }> {
+  return parseWorktreeList(output.split(/\r?\n/).map(line => line.startsWith('worktree ')
+    ? `worktree ${unquoteGitPath(line.slice('worktree '.length))}` : line).join('\0'));
+}
+
 export class WorktreeService {
   constructor(private gitCmd: GitCommandService, private submodules: SubmoduleService) {}
 
@@ -55,15 +81,20 @@ export class WorktreeService {
    */
   async list(): Promise<LinkedWorktree[]> {
     const root = real(this.gitCmd.getWorkspaceRoot());
-    let output: string;
+    let entries: ReturnType<typeof parseWorktreeList>;
     try {
-      output = await this.gitCmd.execGitRaw(['worktree', 'list', '--porcelain', '-z'], undefined, 10000);
+      try {
+        entries = parseWorktreeList(await this.gitCmd.execGitRaw(['worktree', 'list', '--porcelain', '-z'], undefined, 10000));
+      } catch {
+        // Git before 2.36 rejects `-z`: read the newline-separated form instead.
+        entries = parseWorktreeListLines(await this.gitCmd.execGitRaw(['worktree', 'list', '--porcelain'], undefined, 10000));
+      }
     } catch {
       return [];
     }
     const own = await this.gitCmd.execGit(['rev-parse', '--show-toplevel'], undefined, 5000).then(real, () => root);
     // The first entry is always the main worktree.
-    const linked = parseWorktreeList(output).slice(1);
+    const linked = entries.slice(1);
     const result: LinkedWorktree[] = [];
     for (const entry of linked) {
       if (entry.bare || entry.prunable || !fs.existsSync(entry.path)) { continue; }

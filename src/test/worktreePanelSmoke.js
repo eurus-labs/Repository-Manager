@@ -17,6 +17,8 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8',
 const noopEvent = () => ({ dispose() {} });
 const posted = [];
 const watchers = [];
+const configListeners = [];
+let liveChanges = true;
 let panel;
 function newPanel() {
   const listeners = {};
@@ -44,8 +46,8 @@ const fakeVscode = {
   },
   workspace: {
     workspaceFolders: [],
-    getConfiguration: () => ({ get: (key, fallback) => (key === 'liveChanges' ? true : key === 'autoFetch' ? false : fallback), inspect: () => undefined }),
-    onDidChangeConfiguration: noopEvent,
+    getConfiguration: () => ({ get: (key, fallback) => (key === 'liveChanges' ? liveChanges : key === 'autoFetch' ? false : fallback), inspect: () => undefined }),
+    onDidChangeConfiguration: listener => { configListeners.push(listener); return { dispose() {} }; },
     registerTextDocumentContentProvider: noopEvent,
     createFileSystemWatcher: pattern => {
       const watcher = { pattern, disposed: false, handlers: [], dispose() { this.disposed = true; } };
@@ -110,6 +112,19 @@ async function main() {
     await waitFor(() => posted.some(message => message.type === 'workingTreeChangesLoaded' || message.type === 'workingTreeChanges'), 'the worktree changes');
     const loaded = posted.find(message => /workingTreeChanges/i.test(message.type));
     assert.deepEqual(loaded.payload.changes.map(change => change.path), ['a.txt']);
+
+    // Turning repositoryManager.liveChanges off stops every watcher, the outside worktree's too; on again restores them.
+    const setLive = value => { liveChanges = value; configListeners.forEach(listener => listener({ affectsConfiguration: key => key === 'repositoryManager.liveChanges' })); };
+    setLive(false);
+    assert.ok(watchers.every(watcher => watcher.disposed), 'a watcher kept running with live changes off');
+    await RepositoryManagerPanel.currentPanel.refresh();
+    assert.ok(watchers.every(watcher => watcher.disposed), 'a refresh created a watcher with live changes off');
+    watchers.length = 0;
+    setLive(true);
+    await RepositoryManagerPanel.currentPanel.refresh();
+    const outsideAgain = watchers.filter(watcher => watcher.pattern && watcher.pattern.base && !watcher.disposed);
+    assert.equal(outsideAgain.length, 2, 'the outside worktree is not watched again');
+    outside.length = 0; outside.push(...outsideAgain);
 
     // Removing the worktree drops its watcher on the next listing, and the row.
     git(workspace, 'worktree', 'remove', '--force', '../agent-wt');
