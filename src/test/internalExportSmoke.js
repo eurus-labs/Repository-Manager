@@ -202,6 +202,16 @@ try {
   fs.mkdirSync(emptyFolder);
   assert.equal(exportTo(emptyFolder).code, 0);
 
+  // A path outside the repository that is (or sits under) a link into it is refused, by where it leads.
+  const linkIn = path.join(base, 'link-into-clone');
+  fs.symlinkSync(clone, linkIn, 'dir');
+  for (const out of [linkIn, path.join(linkIn, 'exported')]) {
+    result = exportTo(out);
+    assert.notEqual(result.code, 0, `--out ${out} leads into the repository and is refused`);
+    assert.match(result.out, /outside the repository/);
+  }
+  assert.ok(!fs.existsSync(path.join(clone, 'exported')), 'nothing was written inside the repository');
+
   const unknownConfig = path.join(base, 'unknown.json');
   writeConfig(unknownConfig, Object.assign({}, config, { COLOUR: 'blue' }));
   const unknownOut = path.join(base, 'unknown-out');

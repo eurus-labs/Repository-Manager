@@ -97,13 +97,27 @@ function trackedFiles() {
   return output.split('\0').filter(Boolean);
 }
 
+// Where a path leads once links are followed: its deepest existing ancestor resolved, then the rest.
+function canonical(target) {
+  const rest = [];
+  let current = path.resolve(target);
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    rest.unshift(path.basename(current));
+    current = parent;
+  }
+  return path.join(fs.realpathSync(current), ...rest);
+}
+
 function prepareOut(out) {
+  // By where both lead, so a link outside the repository that points into it is refused too.
+  const relative = path.relative(canonical(root), canonical(out));
+  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) throw fail('--out must be outside the repository.');
   if (fs.existsSync(out)) {
     if (!fs.statSync(out).isDirectory()) throw fail(`${out} exists and is not a folder.`);
     if (fs.readdirSync(out).length) throw fail(`${out} is not empty. The export never overwrites: use a new or empty folder.`);
   }
-  const relative = path.relative(root, out);
-  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) throw fail('--out must be outside the repository.');
 }
 
 function build() {
