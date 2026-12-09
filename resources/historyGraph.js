@@ -41,14 +41,35 @@
     return '';
   }
 
-  const TONE_COUNT = 8;
+  // Tones run from 1 to toneCount; tone 0 is for a detached HEAD's line only. The host numbers every branch of the
+  // repository so that no two share a tone (src/services/branchColors.ts) and sends the map with each page of history.
+  const DEFAULT_TONE_COUNT = 16;
+  const HASH_TONES = 7; // a hashed name spreads over seven tones at most, as it did before the palette grew
+  let toneMap = {};
+  let toneCount = DEFAULT_TONE_COUNT;
 
-  // A stable tone (1-7) for a branch name, so a branch keeps its colour across pages and refreshes.
-  // Tone 0 is for a detached HEAD's line only: a name never takes it.
-  function toneForName(name) {
+  // The tone a name hashes to (1 to min(count, 7)); the same function as hashTone in branchColors.ts.
+  function hashTone(name, count) {
     let hash = 5381;
     for (let index = 0; index < name.length; index += 1) hash = ((hash * 33) + name.charCodeAt(index)) >>> 0;
-    return 1 + (hash % (TONE_COUNT - 1));
+    return 1 + (hash % Math.max(1, Math.min(count, HASH_TONES)));
+  }
+
+  // Takes the host's branch tones (a name to its tone) and the number of tones; no map restores the hash alone.
+  function setBranchTones(map, count) {
+    toneMap = map && typeof map === 'object' ? map : {};
+    toneCount = Number.isInteger(count) && count >= 1 ? Math.min(count, 32) : DEFAULT_TONE_COUNT;
+  }
+
+  function getToneCount() {
+    return toneCount;
+  }
+
+  // A branch's tone: the one the host gave it, else its hash. The hash colours names the host does not know (an author's
+  // initials, a branch created a moment ago); they need no uniqueness. A name never takes tone 0.
+  function toneFor(name) {
+    const tone = Object.prototype.hasOwnProperty.call(toneMap, name) ? toneMap[name] : undefined;
+    return Number.isInteger(tone) && tone >= 1 && tone <= toneCount ? tone : hashTone(String(name), toneCount);
   }
 
   // The branch a label stands for: a local branch's own name, a remote branch's name without its
@@ -103,7 +124,7 @@
    * Lays commits (newest first) out in lanes, Git Graph style: the current branch's first-parent
    * chain stays in column 0, and every branch path keeps one column and one colour from its tip
    * until it merges or ends. Freed columns are reused. A lane's colour comes from the name of the
-   * branch label where it starts (see toneForName), so it does not depend on what is loaded above;
+   * branch label where it starts (see toneFor), so it does not depend on what is loaded above;
    * an unnamed lane takes a tone its neighbouring lanes do not use. A lane a merge opens for its
    * second or later parent is named by the merge's subject (`Merge branch 'x'`), else by the
    * parent's hash, never by labels that may not be loaded. With `options.firstParent` only each
@@ -136,17 +157,17 @@
     let nextSegment = 0;
     let maxLaneCount = 1;
     // A tone for a lane at this column: the branch label's, else one its neighbours do not use.
-    const toneFor = (commit, lane) => {
+    const laneToneFor = (commit, lane) => {
       const name = laneNameOf(commit);
-      if (name) return toneForName(name);
+      if (name) return toneFor(name);
       const used = new Set([lane - 1, lane + 1].filter(index => index >= 0 && lanes[index]).map(index => colors[index]));
-      const candidates = [1, 2, 3, 4, 5, 6, 7, 0];
+      const candidates = [...Array.from({ length: toneCount }, (_, index) => index + 1), 0];
       return candidates.find(tone => !used.has(tone) && (tone !== 0 || !reserved)) ?? candidates.find(tone => !used.has(tone)) ?? 1;
     };
     // Column 0's top tone: the checked-out branch's when the chain holds HEAD (tone 0 for a detached HEAD), else the tip's label.
     // A line switches to the tone of each branch label it reaches (below), so this only colours the commits above the first one.
     const headName = headNameOf(byHash.get(headHash));
-    const chainColor = !list.length ? 0 : headChain.has(headHash) ? (headName ? toneForName(headName) : 0) : toneFor(list[0], 0);
+    const chainColor = !list.length ? 0 : headChain.has(headHash) ? (headName ? toneFor(headName) : 0) : laneToneFor(list[0], 0);
     const chainName = !list.length ? '' : headChain.has(headHash) ? headName : laneNameOf(list[0]);
     const freeLane = () => {
       for (let index = reserved ? 1 : 0; ; index += 1) if (!lanes[index]) return index;
@@ -173,7 +194,7 @@
       const lane = onHead ? 0 : expecting.length ? expecting[0] : freeLane();
       const startsHere = !expecting.includes(lane);
       if (startsHere) {
-        colors[lane] = onHead ? chainColor : toneFor(commit, lane);
+        colors[lane] = onHead ? chainColor : laneToneFor(commit, lane);
         laneNames[lane] = onHead ? chainName : laneNameOf(commit);
         segments[lane] = nextSegment++;
       }
@@ -186,7 +207,7 @@
       const label = laneNameOf(commit) || sharedName(arriving.get(commit.hash));
       arriving.delete(commit.hash);
       if (label) {
-        colors[lane] = toneForName(label);
+        colors[lane] = toneFor(label);
         laneNames[lane] = label;
       }
       const beforeSegments = segments.slice();
@@ -225,7 +246,7 @@
             // is drawn in column 0 and this lane curves into it.
             parentLane = freeLane();
             const merged = mergedBranchName(commit.subject);
-            open(parentLane, parentHash, toneForName(merged || parentHash), merged);
+            open(parentLane, parentHash, toneFor(merged || parentHash), merged);
           }
           arrive(parentHash, laneNames[parentLane]);
           parentLanes.push(parentLane);
@@ -331,7 +352,10 @@
     visibleRefCount,
     ROW_HEIGHT,
     laneX,
-    toneForName,
+    toneFor,
+    hashTone,
+    setBranchTones,
+    getToneCount,
     branchNameOfRef,
     buildGraphModel,
     toggleCompareSelection,

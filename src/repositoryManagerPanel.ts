@@ -31,6 +31,7 @@ import { ConflictExplainerHost } from './services/conflictExplanation';
 import { RepositoryManagerLauncher } from './repositoryManagerLauncher';
 import { CommitMessageController } from './commitMessageController';
 import { LiveChanges } from './liveChanges';
+import { BranchColorService } from './services/branchColors';
 import { ignoredPaths } from './services/ignoredPaths';
 import { ASK_BEFORE_SENDING, ASK_BEFORE_SENDING_KEY, AskBeforeSending, askBeforeSending, askBeforeSendingTarget, consentHooks } from './copilotSettings';
 
@@ -62,7 +63,7 @@ const READ_ONLY_MESSAGES = new Set([
   // A file picked in the Side Bar's Changes: the dashboard comes to the front; no Git.
   'revealDashboard',
   // When the page drew its first history (repositoryManager.debug.timings); no Git.
-  'dashboardTiming'
+  'dashboardTiming', 'branchColorContrast'
 ]);
 
 export class RepositoryManagerPanel {
@@ -116,6 +117,7 @@ export class RepositoryManagerPanel {
   /** Git actions (not read-only requests) running now: a live refresh waits for them. */
   private _actionsInFlight = 0;
   private readonly _liveChanges: LiveChanges;
+  private _branchColors: BranchColorService;
   private _fileWatcher?: vscode.FileSystemWatcher;
   private _worktreeWatchers: vscode.FileSystemWatcher[] = [];
   private _worktreeWatchKey = '[]';
@@ -167,6 +169,7 @@ export class RepositoryManagerPanel {
     this._workspaceState = workspaceState;
     this._timings = OpenTimings.fromSettings();
     this._gitOps = new GitOperations(workspaceRoot);
+    this._branchColors = this._newBranchColors(workspaceRoot);
     this._prManager = new PRManager(workspaceRoot);
 
     const consent = new ReviewConsentStore(workspaceState);
@@ -292,6 +295,12 @@ export class RepositoryManagerPanel {
     }, null, this._disposables);
     this._disposables.push({ dispose: () => { this._fileWatcher?.dispose(); this._worktreeWatchers.forEach(watcher => watcher.dispose()); this._liveChanges.dispose(); } });
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('repositoryManager.history.colorTheme')
+        || event.affectsConfiguration('repositoryManager.history.customColors')) {
+        void this._postBranchColors();
+      }
+    }, null, this._disposables);
+    vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('repositoryManager.autoFetch')
         || event.affectsConfiguration('repositoryManager.autoFetchInterval')) {
         this._scheduleAutoFetch();
@@ -299,6 +308,28 @@ export class RepositoryManagerPanel {
     }, null, this._disposables);
     this._scheduleAutoFetch();
     this._autoFetchHoldTimer = setTimeout(() => this._releaseAutoFetch(), FIRST_FETCH_DELAY_MS);
+  }
+
+  private _newBranchColors(root: string): BranchColorService {
+    return new BranchColorService(
+      new GitCommandService(root),
+      this._workspaceState,
+      () => {
+        const config = vscode.workspace.getConfiguration('repositoryManager');
+        return { theme: config.get<string>('history.colorTheme', 'default'), customColors: config.get<unknown>('history.customColors', []) };
+      },
+      message => { void vscode.window.showWarningMessage(message); }
+    );
+  }
+
+  /** A colour setting changed: the open graph takes the new palette, and new tones when the number of colours changed. */
+  private async _postBranchColors(): Promise<void> {
+    try {
+      const payload = await this._branchColors.changedPayload();
+      await this._panel.webview.postMessage({ type: 'branchColorsChanged', payload });
+    } catch (error) {
+      console.error('[RepositoryManager] Could not update the branch colours:', error);
+    }
   }
 
   /**
@@ -390,6 +421,7 @@ export class RepositoryManagerPanel {
 
     this._workspaceRoot = folderPath;
     this._gitOps = new GitOperations(folderPath);
+    this._branchColors = this._newBranchColors(folderPath);
     this._prManager = new PRManager(folderPath);
     // Repository paths are relative to the folder (the root is always '.'), so the webview
     // must be told explicitly to drop the old folder's history, refs and selection.
@@ -551,6 +583,7 @@ export class RepositoryManagerPanel {
       branchSwitches: this._branchSwitches,
       settleAutoFetch: () => this._settleAutoFetch(),
       timings: this._timings,
+      branchColors: this._branchColors,
       workspaceState: this._workspaceState,
       conflictExplainer: this._conflictExplainer(),
       showProposedFile: async (filePath, current, proposed) => {
@@ -624,6 +657,15 @@ export class RepositoryManagerPanel {
       if (message.type === 'revealDashboard') {
         // Keep the focus in the Side Bar, so the arrow keys and the next click stay there.
         this._panel.reveal(undefined, true);
+        return;
+      }
+      if (message.type === 'branchColorContrast') {
+        // The page measured the custom colours against the editor background; one warning lists the weak ones.
+        const colors = (message.payload as { colors?: unknown } | undefined)?.colors;
+        const weak = Array.isArray(colors) ? colors.filter((color): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 32) : [];
+        if (weak.length) {
+          void vscode.window.showWarningMessage(`Branch colours with a contrast below 3:1 on the editor background are still used: ${weak.join(', ')}.`);
+        }
         return;
       }
       if (message.type === 'dashboardTiming') {

@@ -56,11 +56,17 @@ export async function handleGetHistory(ctx: MessageHandlerContext, payload: unkn
   };
 
   try {
-    const history = await ctx.gitOps.getHistory(query);
+    // The tones travel with the commits they colour, so the page never draws a graph with the wrong ones.
+    // Branches are read beside the log; a failure leaves the page with its own hash tones.
+    const [history, colors] = await Promise.all([
+      ctx.gitOps.getHistory(query),
+      ctx.branchColors ? ctx.branchColors.payloadFor(repositoryPath).catch(() => undefined) : undefined
+    ]);
     await sendToWebview(ctx, {
       type: 'historyLoaded',
       payload: {
         ...history,
+        ...(colors ?? {}),
         requestId: typeof request.requestId === 'number' ? request.requestId : 0
       }
     });
