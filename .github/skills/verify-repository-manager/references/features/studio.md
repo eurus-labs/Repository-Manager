@@ -67,6 +67,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - The Runs view follows runs while it is shown (at most one redraw per 250 ms, none while hidden), and a running run has Stop; Stop (`StudioRuns.stop`) cancels the run being driven like the notification's Cancel. [confirmed: user, 2026-11-28 (plan 10); test src/test/studioRunsLiveSmoke.js, src/test/studioCommandsSmoke.js, src/test/studioRunsUi.js]
 - Earlier agent tasks become Studio chats when 3.0.0 starts: remaining steps become code steps on the task's branch; a step under review keeps its changes and is named; nothing is deleted. [confirmed: user, 2026-11-12; test src/test/agentMigrationSmoke.js]
 - Once saved as a workflow file, the file is the plan: edits there show in the chat, and an accepted change is written to it. [confirmed: test src/test/studioChatSmoke.js]
+- Skip marks the step skipped and the steps reached only through an edge from it are skipped too, so skipping a stopped approval gate ends the run `done` without asking at the later step and without writing; `done` here does not mean those steps ran. [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js]
 
 ## States
 A run of the two-step workflow of `studioRunsSmoke.js` (a gate "ask", then `file.write` "write"), driven through the real engine and a run store on disk by `scripts/studio-run.js`, one command per process (so a waiting run is also resumed from disk).
@@ -96,16 +97,16 @@ Setup: `node "$(dirname "$V")/studio-run.js" begin`
 | WaitingWrite | reject | StoppedAtWrite | `node "$(dirname "$V")/studio-run.js" reject` | `node "$(dirname "$V")/studio-run.js" expect status=stopped at=write file=no` | [confirmed: test src/test/studioEngineSmoke.js] |
 | StoppedAtAsk | retry | WaitingAsk | `node "$(dirname "$V")/studio-run.js" retry` | `node "$(dirname "$V")/studio-run.js" expect status=waiting waiting=ask file=no` | [confirmed: user, 2026-11-22 (plan 11); test src/test/studioEngineSmoke.js] |
 | StoppedAtWrite | retry | WaitingWrite | `node "$(dirname "$V")/studio-run.js" retry` | `node "$(dirname "$V")/studio-run.js" expect status=waiting waiting=write file=no` | [confirmed: user, 2026-11-22 (plan 11); test src/test/studioEngineSmoke.js] |
-| StoppedAtAsk | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [observed: src/studio/engine.ts, skip(); a skipped gate also ends the step behind it] |
-| StoppedAtWrite | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [observed: src/studio/engine.ts, skip()] |
+| StoppedAtAsk | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
+| StoppedAtWrite | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
 | Done | read log | [*] | `node "$(dirname "$V")/studio-run.js" log` | `node "$(dirname "$V")/studio-run.js" log \| grep -q '"type":"finish","status":"done"'` | [confirmed: test src/test/studioRunsSmoke.js] |
-| DoneSkipped | read log | [*] | `node "$(dirname "$V")/studio-run.js" log` | `node "$(dirname "$V")/studio-run.js" log \| grep -q '"type":"finish","status":"done"'` | [observed: src/studio/engine.ts] |
+| DoneSkipped | read log | [*] | `node "$(dirname "$V")/studio-run.js" log` | `node "$(dirname "$V")/studio-run.js" log \| grep -q '"type":"finish","status":"done"'` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
 
 ## Suspected bugs
 - None found.
 
 ## Open questions
-- Skipping a stopped gate ends the run as done without asking at "write" and without writing the file (`[observed]` transitions in `## States`). Is a run that skipped its approval gate meant to finish `done`, or to ask at the next effect?
+- None.
 
 ## Gotchas
 - `explore studio` needs `out/` from `$V doctor`; its driver `scripts/studio-run.js` writes only under `$EXPLORE_DIR` (`.verify/explore-studio-<seed>/`). It does not cover code steps, reviews, gates with `when`, or the chat and Runs views: those stay with the smoke suites and UI tests above.
