@@ -24,7 +24,7 @@ The CLI is `scripts/verify` (Node, standard library). It runs the repository's o
 | Check | Kind | Command | Applies when | Required | Passes when |
 | ----- | ---- | ------- | ------------ | -------- | ----------- |
 | compile | build | `npm run compile` | always | yes (CI: `npm test` compiles) | exit 0 |
-| lint | lint | `npm run lint` | `src/**/*.ts`, `.eslintrc.json`, `package.json` changed | yes (CI: `npm test` lints) | exit 0, no ESLint error |
+| lint | lint | `npm run lint` | `src/**/*.ts`, `eslint.config.mjs`, `package.json` changed | yes (CI: `npm test` lints) | exit 0, no ESLint error |
 | static-analysis | static analysis | — (CodeQL runs only in GitHub; strict TypeScript is the compile check) | always | no | read the pull request's CodeQL and Analyze results; locally `not run` |
 | unit | tests | `npm test` | always | yes (CI gate) | exit 0: every suite in package.json `test` passed |
 | ui | tests | `npm run test:ui` (needs Chromium) | `resources/**`, `src/webview/**`, `src/handlers/**`, the panel, launcher, requirements, studio and review host files, the UI tests, `package.json` | yes (CI gate) | exit 0 and every UI test in `test:ui` prints "passed" |

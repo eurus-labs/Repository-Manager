@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Development tools updated: ESLint 10 with a new `eslint.config.mjs`, typescript-eslint 8 and `glob`. The extension itself behaves the same.
+
 ## [3.16.0] - 2026-12-08
 
 ### Added

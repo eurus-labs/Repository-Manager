@@ -18,7 +18,7 @@ import { HistoryRewriteService } from '../services/historyRewriteService';
 import { parseStashesOutput, parseTagsOutput, ReferenceService } from '../services/referenceService';
 import { renderDashboardToolbar } from '../webview/toolbar';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const historyGraph = require('../../resources/historyGraph.js') as {
   buildGraphModel: (commits: Array<{ hash: string; parentHashes: string[]; refs?: Array<{ name: string; isCurrent?: boolean; kind?: string }> }>,
     options?: { upstream?: string | null }) => {

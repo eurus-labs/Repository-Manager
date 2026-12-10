@@ -42,7 +42,7 @@ export class UsageLog {
   }
 
   read(): UsageEntry[] {
-    let text = '';
+    let text: string;
     try { text = fs.readFileSync(this.file, 'utf8'); } catch { return []; }
     const entries: UsageEntry[] = [];
     for (const line of text.split('\n')) {

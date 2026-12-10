@@ -102,6 +102,8 @@ export function guardModel<T extends GuardableModel>(first: T, options: GuardOpt
           throw new ChosenModelRefused(model.id, model.name || model.id);
         }
         const unused = usable(await options.alternatives(), options.state, options.vscodeVersion).filter(item => !refused.has(item.id));
+        // The refusal itself is not what the user needs to read: the message says no model is left.
+        // eslint-disable-next-line preserve-caught-error
         if (!unused.length) { throw new Error(options.noneLeft); }
         // Only the first request to find the model refused switches; the others use what it chose.
         if (current === attempt) { current = unused[0]; }

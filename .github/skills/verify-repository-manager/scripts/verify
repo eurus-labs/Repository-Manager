@@ -24,7 +24,7 @@ const FEATURES = path.join(__dirname, '..', 'references', 'features', 'README.md
 const CHECKS = [
   { name: 'compile', kind: 'build', command: ['npm', 'run', '-s', 'compile'], applies: 'always', required: true,
     passes: 'exit 0 (tsc, strict)' },
-  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', '.eslintrc.json', 'package.json'], required: true,
+  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', 'eslint.config.mjs', 'package.json'], required: true,
     passes: 'exit 0, no ESLint error' },
   { name: 'unit', kind: 'tests', command: ['npm', 'test'], applies: 'always', required: true,
     passes: 'exit 0 (compile, lint, then every suite in package.json "test")' },

@@ -51,7 +51,7 @@ export async function collectCommitDiff(git: GitCommandService, repositoryPath: 
     if (!change || change.conflicted) { omitted.push(file); continue; }
     const paths = [change.path, ...(change.originalPath ? [change.originalPath] : [])];
     const stagedPart = partial === 'staged' && isPartlyStaged(change);
-    let patch = '';
+    let patch: string;
     if (change.untracked) {
       patch = (await preview.getWorkingTreePreview(repositoryPath, change.path, 'unstaged', 0).catch(() => undefined))?.patch || '';
     } else {
