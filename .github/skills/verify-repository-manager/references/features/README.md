@@ -35,7 +35,7 @@ area: `affected` lists them as `unmapped:`. A change to them needs the checks, n
 1. `$V check` (every check).
 2. dashboard-shell, linked-repositories, history-and-branches, changes-and-commit (the UI test
    `src/test/uiSnapshots.js` drives them in this order).
-3. review, agent, studio, usage, internal-export.
+3. review, agent, studio (also `$V explore studio`), usage, internal-export.
 
 ## Entry contract
 

@@ -57,7 +57,8 @@ Recorded, not accepted: the check still fails. Only a written repository policy 
 
 ## Isolation
 
-The kit starts no server, port or database. Tests make their own Git repositories in the system temporary
+The kit starts no server, port or database. `explore` keeps its run store and workspace in its own
+`.verify/explore-<area>-<seed>/`. Tests make their own Git repositories in the system temporary
 folder, so runs of different changes may overlap. Two runs in the **same checkout** share `out/` and
 `ui-snapshots/`; give each agent its own checkout or worktree.
 
@@ -75,8 +76,8 @@ Run everything from the repository root, with `V=.github/skills/verify-repositor
 | `node $V capture <label> --screenshot <url>` | A PNG of a page (for example a `file://` webview page) with the repository's `playwright-core`, else Chrome or Chromium on `PATH`; exit 3 and `not run` when neither yields an image. |
 | `node $V report` | Lists the run's captures; `STALE` marks a capture made on an older tree than `doctor` saw. |
 | `node $V clean [--keep <n>] [--yes]` | Lists old run folders; deletes only with `--yes`, which you pass only after the person agrees to that list. |
+| `node $V explore <area> [--steps N] [--seed S] [--include-observed] [--base REF] [--trust] [--replace]` | Only `studio` has a `## States` section. Compares its commands with the file on the base (`origin/main`) and, if any is new or changed, prints them and exits non-zero without running; `--trust` runs them. Then a seeded random walk over the area's run lifecycle through the real engine (`scripts/studio-run.js`), `Drive` then `Check` per step, each captured under `.verify/explore-<area>-<seed>/`; prints the seed and a replay command, stops at the first failed `Check`, and ends at `[*]`. Only `[confirmed: …]` transitions are walked; with `--include-observed` a failed `[observed]` one is `suspected` and does not change the exit code. Commands run with a scrubbed environment (`PATH`, `HOME`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `V`, `EXPLORE_DIR`). |
 
-`explore` is not generated: no feature area has a `## States` section (see the proposals in the pull request).
 There is no `--video`: the UI tests are Playwright scripts that record no video.
 
 ## Procedure
@@ -90,7 +91,9 @@ There is no `--video`: the UI tests are Playwright scripts that record no video.
    through `node $V capture <label> -- node src/test/<name>`. Cover the success, cancel, error and empty paths
    those suites cover; when the change adds behavior, the change must add the test that drives it, and that
    test must fail without the change.
-5. `node $V stop`, then `node $V report`; hand the captures to `verify-change` (or `implement`) for the verdict.
+5. When the change touches `src/studio/engine.ts`, `src/studio/steps.ts` or the run lifecycle, also
+   `node $V explore studio --include-observed` (after reading the commands, `--trust` while the file is new).
+6. `node $V stop`, then `node $V report`; hand the captures to `verify-change` (or `implement`) for the verdict.
 
 ## Driving it
 
