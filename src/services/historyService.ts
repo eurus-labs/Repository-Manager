@@ -149,7 +149,7 @@ export class HistoryService {
         await this.gitCmd.scanGitRecords(args, repositoryRoot, RECORD_SEPARATOR, record => {
           // A subject containing the record separator splits its commit into malformed pieces: skip
           // those rather than failing the search.
-          let parsed: HistoryCommit[] = [];
+          let parsed: HistoryCommit[];
           try { parsed = parseHistoryOutput(record); } catch { return false; }
           const [commit] = parsed;
           if (commit && matchesSearch(commit, search)) { matches.push(commit); }

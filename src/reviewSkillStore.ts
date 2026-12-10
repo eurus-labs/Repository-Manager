@@ -35,7 +35,7 @@ export class ReviewSkillStore {
 
   private loadBundled(): ReviewSkill[] {
     if (!this.bundled) {
-      let files: string[] = [];
+      let files: string[];
       try { files = fs.readdirSync(this.bundledDir).filter(name => name.endsWith('.md')).sort(); } catch { files = []; }
       this.bundled = files.map(name => parseReviewSkill(fs.readFileSync(path.join(this.bundledDir, name), 'utf8'), 'bundled'))
         .filter((skill): skill is ReviewSkill => typeof skill !== 'string');

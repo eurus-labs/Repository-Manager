@@ -82,7 +82,7 @@ export async function recoverInterruptedSteps(store: RunStore, isDirty?: (absolu
     const names = await fs.readdir(path.join(store.folder, runId)).catch(() => [] as string[]);
     for (const name of names.filter(item => item.endsWith('.writes.jsonl'))) {
       const file = path.join(store.folder, runId, name);
-      let at = 0;
+      let at: number;
       try { at = journalTime(file); } catch { at = Number.MAX_SAFE_INTEGER; }
       journals.push({ runId, node: name.slice(0, -'.writes.jsonl'.length), file, at });
     }

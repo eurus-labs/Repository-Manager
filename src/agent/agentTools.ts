@@ -377,7 +377,7 @@ export function revertChanges(root: string, changes: FileChange[], isDirty: (abs
       try { fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, change.before); } catch { kept.push(change.path); }
       continue;
     }
-    let current: string | null = null;
+    let current: string | null;
     try { current = fs.readFileSync(absolute, 'utf8'); } catch { current = null; }
     if (current !== change.after || isDirty(absolute)) { kept.push(change.path); continue; }
     if (change.before === null) { fs.rmSync(absolute, { force: true }); } else { fs.writeFileSync(absolute, change.before); }
