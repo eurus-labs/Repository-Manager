@@ -6,10 +6,11 @@
   },
   "enabledPlugins": {
     "testing@eurus-labs": true,
-    "code-review@eurus-labs": true,
+    "review@eurus-labs": true,
     "docs@eurus-labs": true,
     "development@eurus-labs": true,
     "reasoning@eurus-labs": true,
+    "planning@eurus-labs": true,
     "verification@eurus-labs": true,
     "skill-authoring@eurus-labs": true,
     "presentation@eurus-labs": true
