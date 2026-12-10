@@ -19,10 +19,10 @@ area: `affected` lists them as `unmapped:`. A change to them needs the checks, n
 
 ## Baseline preconditions
 
-- `npm ci` has run; Node 22 (CI) or 20+.
+- `npm ci` has run and still matches `package-lock.json` (`doctor` checks); Node 22 (CI) or 20+.
 - `$V doctor` passes. It compiles whenever the working tree differs from the last build.
 - For the `ui` check and every UI flow: Chromium (set `PLAYWRIGHT_CHROMIUM_PATH` if Playwright
-  does not find it; in cloud sessions it is `/opt/pw-browsers/chromium`).
+  does not find it; `doctor` also looks in `/opt/pw-browsers/chromium-<n>/chrome-linux*/chrome`, where cloud sessions keep it).
 - Tests make their own Git repositories in the system temporary folder; they need `git` and do not
   touch the working tree, except `ui-snapshots/` (ignored by Git) and `.verify/`.
 

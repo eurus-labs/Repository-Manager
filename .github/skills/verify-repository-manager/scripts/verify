@@ -22,15 +22,17 @@ const FEATURES = path.join(__dirname, '..', 'references', 'features', 'README.md
 
 // The checks of ../SKILL.md, "## Checks". `applies` lists globs; 'always' applies to every change.
 const CHECKS = [
+  { name: 'deps', kind: 'dependencies', command: ['npm', 'ci', '--dry-run', '--ignore-scripts'], applies: ['package.json', 'package-lock.json'], required: true,
+    passes: 'exit 0: package.json and package-lock.json agree (the "npm ci" step of CI would not fail)' },
   { name: 'compile', kind: 'build', command: ['npm', 'run', '-s', 'compile'], applies: 'always', required: true,
     passes: 'exit 0 (tsc, strict)' },
-  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', 'eslint.config.mjs', 'package.json'], required: true,
+  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', 'eslint.config.mjs', 'package.json', 'package-lock.json'], required: true,
     passes: 'exit 0, no ESLint error' },
   { name: 'unit', kind: 'tests', command: ['npm', 'test'], applies: 'always', required: true,
     passes: 'exit 0 (compile, lint, then every suite in package.json "test")' },
   { name: 'ui', kind: 'tests', command: ['npm', 'run', 'test:ui'], applies: ['resources/**', 'src/webview/**', 'src/handlers/**', 'src/repositoryManagerPanel.ts',
     'src/repositoryManagerLauncher.ts', 'src/studio/**', 'src/review*.ts', 'src/test/uiSnapshots.js',
-    'src/test/studioEditorUi.js', 'src/test/fixtures/**', 'package.json'], required: true, needs: 'chromium',
+    'src/test/studioEditorUi.js', 'src/test/fixtures/**', 'package.json', 'package-lock.json'], required: true, needs: 'chromium',
     passes: 'exit 0; every UI test in package.json test:ui prints "passed"; screenshots in ui-snapshots/' },
   { name: 'package', kind: 'build', command: ['npm', 'run', '-s', 'package'], applies: ['package.json', 'package-lock.json', '.vscodeignore', 'resources/**', 'src/**', 'CHANGELOG.md', 'README.md'],
     required: true, passes: 'exit 0 and "DONE  Packaged: <file>.vsix" with that file present' },
@@ -113,8 +115,46 @@ function chromiumPath() {
   try {
     const { chromium } = require(path.join(ROOT, 'node_modules', 'playwright-core'));
     const found = chromium.executablePath();
-    return found && fs.existsSync(found) ? found : undefined;
-  } catch { return undefined; }
+    if (found && fs.existsSync(found)) { return found; }
+  } catch { /* fall through to the cloud location */ }
+  // Cloud sessions keep Chromium outside Playwright's own cache: /opt/pw-browsers/chromium-<n>/chrome-linux*/chrome.
+  try {
+    const base = '/opt/pw-browsers';
+    for (const folder of fs.readdirSync(base).filter(name => /^chromium-\d+$/.test(name)).sort().reverse()) {
+      for (const inner of fs.readdirSync(path.join(base, folder)).filter(name => name.startsWith('chrome-linux'))) {
+        const candidate = path.join(base, folder, inner, 'chrome');
+        if (fs.existsSync(candidate)) { return candidate; }
+      }
+    }
+  } catch { /* no cloud Chromium */ }
+  return undefined;
+}
+
+/** Packages whose installed version differs from package-lock.json: an old node_modules makes every check meaningless. */
+function staleInstall() {
+  const lockFile = path.join(ROOT, 'package-lock.json');
+  const installedFile = path.join(ROOT, 'node_modules', '.package-lock.json');
+  if (!fs.existsSync(lockFile) || !fs.existsSync(installedFile)) { return []; }
+  const wanted = JSON.parse(fs.readFileSync(lockFile, 'utf8')).packages || {};
+  const installed = JSON.parse(fs.readFileSync(installedFile, 'utf8')).packages || {};
+  const stale = [];
+  for (const [name, info] of Object.entries(wanted)) {
+    if (!name.startsWith('node_modules/') || info.optional) { continue; }
+    const have = installed[name];
+    if (!have) { stale.push(`${name.replace(/^.*node_modules\//, '')} is not installed (lockfile ${info.version})`); }
+    else if (have.version !== info.version) { stale.push(`${name.replace(/^.*node_modules\//, '')} ${have.version} installed, lockfile ${info.version}`); }
+  }
+  return stale;
+}
+
+/** Bring origin/main up to date, so "since the base" means what GitHub means. Best effort: offline keeps the old ref. */
+let baseRefreshed;
+function refreshBase() {
+  if (baseRefreshed !== undefined) { return baseRefreshed; }
+  const remote = run('git', ['remote', 'get-url', 'origin']);
+  if (remote.status !== 0) { return (baseRefreshed = 'no origin remote'); }
+  const fetched = run('git', ['fetch', '--quiet', 'origin', 'main'], { timeout: 60 * 1000 });
+  return (baseRefreshed = fetched.status === 0 ? 'origin/main refreshed' : 'origin/main NOT refreshed (fetch failed): "commits" and "affected" may use an old base');
 }
 
 function doctor() {
@@ -130,6 +170,12 @@ function doctor() {
     fail('run from the Repository Manager repository root');
   }
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'tsc'))) { problems.push('node_modules is missing: run npm ci'); }
+  else {
+    const stale = staleInstall();
+    if (stale.length) { problems.push(`node_modules does not match package-lock.json (${stale.length}: ${stale.slice(0, 5).join('; ')}${stale.length > 5 ? '; …' : ''}): run npm ci`); }
+    else { notes.push('node_modules matches package-lock.json'); }
+  }
+  notes.push(refreshBase());
   const chromium = chromiumPath();
   notes.push(chromium ? `chromium ${chromium}` : 'chromium: not found (the "ui" check will be "not run"; set PLAYWRIGHT_CHROMIUM_PATH)');
   try {
@@ -157,6 +203,7 @@ function doctor() {
 // ------------------------------------------------------------------------------------ affected
 
 function defaultBase() {
+  refreshBase();
   for (const candidate of ['origin/main', 'main']) {
     const result = run('git', ['merge-base', 'HEAD', candidate]);
     if (result.status === 0) { return result.stdout.trim(); }
