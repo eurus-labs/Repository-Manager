@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Development tools updated: ESLint 10 with a new `eslint.config.mjs`, typescript-eslint 8 and `glob`. The extension itself behaves the same.
-- The verification kit used by agents (`.github/skills/verify-repository-manager`) now also checks that `package-lock.json` matches `package.json` and the installed packages, and uses a fresh `origin/main` as its base, so dependency updates are judged on the right install. No change for users of the extension.
+- The verification kit used by agents (`.github/skills/verify-repository-manager`) follows the current `setup-verification` skill: it checks that `package-lock.json` matches `package.json` and the installed packages, uses a fresh `origin/main` as its base, marks stale evidence, lists skipped tests, can take screenshots and clean old runs, and maps shared code to the feature areas that use it. No change for users of the extension.
 
 ## [3.16.0] - 2026-12-08
 
