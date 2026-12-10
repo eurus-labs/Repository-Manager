@@ -18,6 +18,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - Secondary Side Bar (right) **Studio** → **Chat**: type a goal; **New Studio Chat** and **Studio Chat History** are on the view's title bar.
 
 ## Driving it
+- Walk: `node $V explore studio [--seed S] [--steps N] [--include-observed]` (see `## States`); until this file is on `origin/main` the base comparison lists every command as new, so read them and add `--trust`.
 - Node: `studioEngineSmoke.js` (the release-notes sample with a scripted model, and synthetic steps for loops, fan-in and conditions), `studioCommandsSmoke.js`
   (the commands with a scripted vscode), `workflowEditSmoke.js`, `studioChatSmoke.js` (planner, conversation rules, per-step
   models, and the chat host with a scripted `vscode.lm`), `studioSkillsSmoke.js` (a scripted GitHub), `studioCodeStepSmoke.js`
@@ -37,7 +38,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - The only sample is release-notes (group, draft, check, a gate, file.write); Run Workflow… lists it under Sample. [confirmed: plan 23; test src/test/studioCommandsSmoke.js, src/test/studioEngineSmoke.js]
 - The editor's edits go through the text document (undo, save) and two quick edits never undo each other. [confirmed: test src/test/studioEditorUi.js]
 - Run from the editor saves first and does not run when the save fails. [confirmed: test src/test/studioEditorUi.js]
-- Cancel ends a run for good; only a waiting run continues. To pause, stop at a gate. [confirmed: user, 2026-11-09]
+- A cancelled run is not resumed after a restart; only a waiting run continues. To pause, stop at a gate. Since 3.15.0 a stopped or failed run can be taken up again with Retry or Skip, from the step it ended at (next entries). [confirmed: user, 2026-11-09; the "for good" part was replaced by the Retry/Skip rule, user, 2026-12-10]
 - CI runs `studioEditorUi.js` with the other UI tests. [confirmed: user, 2026-11-09]
 - The chat asks only for the goal; the AI proposes the criteria, which the person edits on the plan card before Run; a run freezes them. [confirmed: user, 2026-11-09]
 - A model is chosen for drafting in the composer, and per step on the plan card; a model the file names that this VS Code lacks is replaced for the run only, after asking. [confirmed: user, 2026-11-09]
@@ -54,7 +55,7 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - The Chat exports the accepted plan through the same Export; Import takes a file or an https URL (redirects re-checked, 5 at most, 15 s, 1 MB) through the same checks and question. [confirmed: user, 2026-11-15; test src/test/studioCommandsSmoke.js, src/test/studioFetchSmoke.js, src/test/studioChatSmoke.js]
 - A code step's writes are journaled before they reach the disk; when VS Code closed while it ran, the next start puts its files back (never one changed since), marks the run failed as interrupted, and keeps changes already waiting for review. [confirmed: user, 2026-11-15; test src/test/studioRecoverySmoke.js]
 - The Runs view's completion rate is done ÷ finished (done, failed, stopped); running and waiting runs are counted apart; done is not shown as correct code: verification of accepted code steps and retries are separate. Execution and waiting-for-a-person times are separate, and a time the log lacks is "no data", never inferred. [confirmed: user, 2026-11-15; test src/test/studioRunsSmoke.js]
-- A failed or stopped run offers Retry and Skip for the step it ended at (Runs detail, chat card, and Retry on the failed notification), using the workflow the run saved; Retry asks again at a gate or effect; Skip is refused when a later step reads the step's output. [confirmed: user, 2026-11-28 (plan 11); test src/test/studioEngineSmoke.js, src/test/studioCommandsSmoke.js, src/test/studioChatSmoke.js, src/test/studioRunsSmoke.js]
+- A failed or stopped run offers Retry and Skip for the step it ended at (Runs detail, chat card, and Retry on the failed notification), using the workflow the run saved; Retry asks again at a gate or effect; Skip is refused when a later step reads the step's output. [confirmed: user, 2026-11-22 (plan 11); test src/test/studioEngineSmoke.js, src/test/studioCommandsSmoke.js, src/test/studioChatSmoke.js, src/test/studioRunsSmoke.js]
 - The running step on the chat card shows "Model answering… N characters" and a collapsed Live output with the last 2,000 characters as plain text; finished steps and the run show tokens ("≈": the model's tokenizer, not billing). The streamed text is never logged or saved. Real Copilot streaming and token counts are unverified outside VS Code. [observed: plan 12 approved by the user; test src/test/studioEngineSmoke.js, src/test/studioChatSmoke.js, src/test/studioRunsSmoke.js, src/test/studioChatUi.js]
 - A code step works on the current branch; it creates a branch only when the plan names one (asked for by the person), and only from a clean tree. [confirmed: user, 2026-11-12]
 - A code step changes only its paths, runs only approved scripts as checks, and waits for review; Retry and Stop undo its changes. [confirmed: test src/test/studioCodeStepSmoke.js]
@@ -66,6 +67,40 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - The Runs view follows runs while it is shown (at most one redraw per 250 ms, none while hidden), and a running run has Stop; Stop (`StudioRuns.stop`) cancels the run being driven like the notification's Cancel. [confirmed: user, 2026-11-28 (plan 10); test src/test/studioRunsLiveSmoke.js, src/test/studioCommandsSmoke.js, src/test/studioRunsUi.js]
 - Earlier agent tasks become Studio chats when 3.0.0 starts: remaining steps become code steps on the task's branch; a step under review keeps its changes and is named; nothing is deleted. [confirmed: user, 2026-11-12; test src/test/agentMigrationSmoke.js]
 - Once saved as a workflow file, the file is the plan: edits there show in the chat, and an accepted change is written to it. [confirmed: test src/test/studioChatSmoke.js]
+- Skip marks the step skipped and the steps reached only through an edge from it are skipped too, so skipping a stopped approval gate ends the run `done` without asking at the later step and without writing; `done` here does not mean those steps ran. [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js]
+
+## States
+A run of the two-step workflow of `studioRunsSmoke.js` (a gate "ask", then `file.write` "write"), driven through the real engine and a run store on disk by `scripts/studio-run.js`, one command per process (so a waiting run is also resumed from disk).
+
+```mermaid
+stateDiagram-v2
+    [*] --> WaitingAsk
+    WaitingAsk --> WaitingWrite: approve
+    WaitingAsk --> StoppedAtAsk: reject
+    WaitingWrite --> Done: approve
+    WaitingWrite --> StoppedAtWrite: reject
+    StoppedAtAsk --> WaitingAsk: retry
+    StoppedAtWrite --> WaitingWrite: retry
+    StoppedAtAsk --> DoneSkipped: skip
+    StoppedAtWrite --> DoneSkipped: skip
+    Done --> [*]: read log
+    DoneSkipped --> [*]: read log
+```
+
+Setup: `node "$(dirname "$V")/studio-run.js" begin`
+
+| From | Event | To | Drive | Check | Source |
+| ---- | ----- | -- | ----- | ----- | ------ |
+| WaitingAsk | approve | WaitingWrite | `node "$(dirname "$V")/studio-run.js" approve` | `node "$(dirname "$V")/studio-run.js" expect status=waiting waiting=write file=no` | [confirmed: test src/test/studioRunsSmoke.js] |
+| WaitingAsk | reject | StoppedAtAsk | `node "$(dirname "$V")/studio-run.js" reject` | `node "$(dirname "$V")/studio-run.js" expect status=stopped at=ask file=no` | [confirmed: test src/test/studioEngineSmoke.js] |
+| WaitingWrite | approve | Done | `node "$(dirname "$V")/studio-run.js" approve` | `node "$(dirname "$V")/studio-run.js" expect status=done file=yes` | [confirmed: test src/test/studioRunsSmoke.js] |
+| WaitingWrite | reject | StoppedAtWrite | `node "$(dirname "$V")/studio-run.js" reject` | `node "$(dirname "$V")/studio-run.js" expect status=stopped at=write file=no` | [confirmed: test src/test/studioEngineSmoke.js] |
+| StoppedAtAsk | retry | WaitingAsk | `node "$(dirname "$V")/studio-run.js" retry` | `node "$(dirname "$V")/studio-run.js" expect status=waiting waiting=ask file=no` | [confirmed: user, 2026-11-22 (plan 11); test src/test/studioEngineSmoke.js] |
+| StoppedAtWrite | retry | WaitingWrite | `node "$(dirname "$V")/studio-run.js" retry` | `node "$(dirname "$V")/studio-run.js" expect status=waiting waiting=write file=no` | [confirmed: user, 2026-11-22 (plan 11); test src/test/studioEngineSmoke.js] |
+| StoppedAtAsk | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
+| StoppedAtWrite | skip | DoneSkipped | `node "$(dirname "$V")/studio-run.js" skip` | `node "$(dirname "$V")/studio-run.js" expect status=done file=no` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
+| Done | read log | [*] | `node "$(dirname "$V")/studio-run.js" log` | `node "$(dirname "$V")/studio-run.js" log \| grep -q '"type":"finish","status":"done"'` | [confirmed: test src/test/studioRunsSmoke.js] |
+| DoneSkipped | read log | [*] | `node "$(dirname "$V")/studio-run.js" log` | `node "$(dirname "$V")/studio-run.js" log \| grep -q '"type":"finish","status":"done"'` | [confirmed: user, 2026-12-10; spec docs/agent-studio.md (plan 11); test src/test/studioEngineSmoke.js] |
 
 ## Suspected bugs
 - None found.
@@ -74,5 +109,6 @@ with an effect, edited as a diagram in the Workflow Editor, and drafted from a g
 - None.
 
 ## Gotchas
+- `explore studio` needs `out/` from `$V doctor`; its driver `scripts/studio-run.js` writes only under `$EXPLORE_DIR` (`.verify/explore-studio-<seed>/`). It does not cover code steps, reviews, gates with `when`, or the chat and Runs views: those stay with the smoke suites and UI tests above.
 - A path chosen by the person as an input may be anywhere on disk, but a path written in the file (`file.write`) must stay in the workspace.
 - Live Copilot calls are scripted in tests.

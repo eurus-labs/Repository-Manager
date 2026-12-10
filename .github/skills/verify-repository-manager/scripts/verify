@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Verification CLI for Repository Manager (see ../SKILL.md). Run from the repository root:
 //   V=.github/skills/verify-repository-manager/scripts/verify
-//   node $V doctor | start | stop | affected [<base>] | check [<name>...] [--affected <base>]
-//        | capture <label> -- <command...> | report
+//   node $V doctor | start | url | stop | affected [<base> | <a>..<b>] | check [<name>...] [--affected <base>]
+//        | capture <label> -- <command...> | capture <label> --screenshot <url> | report | clean [--keep <n>] [--yes]
+//        | explore <area> [--steps N] [--seed S] [--include-observed] [--base REF] [--trust] [--replace]
 //
 // What it runs: the repository's own npm scripts (compile, lint, test, test:ui, package) and git.
-// What it writes: .verify/<run-id>/ (captures), .verify/current (the run id), .verify/build.stamp.
-// It starts no server and reaches the network only as those npm scripts do (none of them do by
-// default). The UI tests need Chromium: set PLAYWRIGHT_CHROMIUM_PATH if Playwright does not find it.
+// What it writes: .verify/<run-id>/ (captures, the tree fingerprint), .verify/current (the run id),
+// .verify/build.stamp. It starts no server; the only network use is `git fetch origin main` in doctor and
+// affected (best effort). The UI tests need Chromium: set PLAYWRIGHT_CHROMIUM_PATH if Playwright does not
+// find it. "explore" walks the "## States" of a feature area (today: studio) with scripts/studio-run.js.
 // Node standard library only; it installs nothing.
 'use strict';
 
@@ -22,15 +24,17 @@ const FEATURES = path.join(__dirname, '..', 'references', 'features', 'README.md
 
 // The checks of ../SKILL.md, "## Checks". `applies` lists globs; 'always' applies to every change.
 const CHECKS = [
+  { name: 'deps', kind: 'dependencies', command: ['npm', 'ci', '--dry-run', '--ignore-scripts'], applies: ['package.json', 'package-lock.json'], required: true,
+    passes: 'exit 0: package.json and package-lock.json agree (the "npm ci" step of CI would not fail)' },
   { name: 'compile', kind: 'build', command: ['npm', 'run', '-s', 'compile'], applies: 'always', required: true,
     passes: 'exit 0 (tsc, strict)' },
-  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', 'eslint.config.mjs', 'package.json'], required: true,
+  { name: 'lint', kind: 'lint', command: ['npm', 'run', '-s', 'lint'], applies: ['src/**/*.ts', 'eslint.config.mjs', 'package.json', 'package-lock.json'], required: true,
     passes: 'exit 0, no ESLint error' },
   { name: 'unit', kind: 'tests', command: ['npm', 'test'], applies: 'always', required: true,
     passes: 'exit 0 (compile, lint, then every suite in package.json "test")' },
   { name: 'ui', kind: 'tests', command: ['npm', 'run', 'test:ui'], applies: ['resources/**', 'src/webview/**', 'src/handlers/**', 'src/repositoryManagerPanel.ts',
     'src/repositoryManagerLauncher.ts', 'src/studio/**', 'src/review*.ts', 'src/test/uiSnapshots.js',
-    'src/test/studioEditorUi.js', 'src/test/fixtures/**', 'package.json'], required: true, needs: 'chromium',
+    'src/test/studioEditorUi.js', 'src/test/fixtures/**', 'package.json', 'package-lock.json'], required: true, needs: 'chromium',
     passes: 'exit 0; every UI test in package.json test:ui prints "passed"; screenshots in ui-snapshots/' },
   { name: 'package', kind: 'build', command: ['npm', 'run', '-s', 'package'], applies: ['package.json', 'package-lock.json', '.vscodeignore', 'resources/**', 'src/**', 'CHANGELOG.md', 'README.md'],
     required: true, passes: 'exit 0 and "DONE  Packaged: <file>.vsix" with that file present' },
@@ -90,14 +94,15 @@ function treeStamp() {
 
 function capture(label, argv, options = {}) {
   if (!/^[\w.-]+$/.test(label)) { fail(`"${label}" is not a label (letters, digits, . _ -)`); }
-  const id = currentRun();
-  const dir = path.join(EVIDENCE, id);
+  const id = options.dir ? path.basename(options.dir) : currentRun();
+  const dir = options.dir ?? path.join(EVIDENCE, id);
+  fs.mkdirSync(dir, { recursive: true });
   const started = new Date();
   const result = run(argv[0], argv.slice(1), { env: options.env ?? process.env, timeout: options.timeoutMs ?? 30 * 60 * 1000 });
   const record = {
     label, command: argv.join(' '), exitCode: result.status, signal: result.signal ?? null,
     error: result.error ? result.error.message : undefined,
-    sha: git('rev-parse', 'HEAD').trim(), dirty: git('status', '--porcelain').trim() !== '',
+    fingerprint: treeStamp(), sha: git('rev-parse', 'HEAD').trim(), dirty: git('status', '--porcelain').trim() !== '',
     startedAt: started.toISOString(), seconds: Math.round((Date.now() - started.getTime()) / 100) / 10
   };
   fs.writeFileSync(path.join(dir, `${label}.out`), result.stdout ?? '');
@@ -113,8 +118,48 @@ function chromiumPath() {
   try {
     const { chromium } = require(path.join(ROOT, 'node_modules', 'playwright-core'));
     const found = chromium.executablePath();
-    return found && fs.existsSync(found) ? found : undefined;
-  } catch { return undefined; }
+    if (found && fs.existsSync(found)) { return found; }
+  } catch { /* fall through to the cloud location */ }
+  // Cloud sessions keep Chromium outside Playwright's own cache: /opt/pw-browsers/chromium-<n>/chrome-linux*/chrome.
+  try {
+    const base = '/opt/pw-browsers';
+    for (const folder of fs.readdirSync(base).filter(name => /^chromium-\d+$/.test(name)).sort().reverse()) {
+      for (const inner of fs.readdirSync(path.join(base, folder)).filter(name => name.startsWith('chrome-linux'))) {
+        const candidate = path.join(base, folder, inner, 'chrome');
+        if (fs.existsSync(candidate)) { return candidate; }
+      }
+    }
+  } catch { /* no cloud Chromium */ }
+  return undefined;
+}
+
+/** Packages whose installed version differs from package-lock.json: an old node_modules makes every check meaningless. */
+function staleInstall() {
+  const lockFile = path.join(ROOT, 'package-lock.json');
+  const installedFile = path.join(ROOT, 'node_modules', '.package-lock.json');
+  if (!fs.existsSync(lockFile)) { return []; }
+  // No record of what is installed (a copied or partial node_modules): the install cannot be verified, so it does not pass.
+  if (!fs.existsSync(installedFile)) { return ['node_modules/.package-lock.json is missing, so the installed versions cannot be checked']; }
+  const wanted = JSON.parse(fs.readFileSync(lockFile, 'utf8')).packages || {};
+  const installed = JSON.parse(fs.readFileSync(installedFile, 'utf8')).packages || {};
+  const stale = [];
+  for (const [name, info] of Object.entries(wanted)) {
+    if (!name.startsWith('node_modules/') || info.optional) { continue; }
+    const have = installed[name];
+    if (!have) { stale.push(`${name.replace(/^.*node_modules\//, '')} is not installed (lockfile ${info.version})`); }
+    else if (have.version !== info.version) { stale.push(`${name.replace(/^.*node_modules\//, '')} ${have.version} installed, lockfile ${info.version}`); }
+  }
+  return stale;
+}
+
+/** Bring origin/main up to date, so "since the base" means what GitHub means. Best effort: offline keeps the old ref. */
+let baseRefreshed;
+function refreshBase() {
+  if (baseRefreshed !== undefined) { return baseRefreshed; }
+  const remote = run('git', ['remote', 'get-url', 'origin']);
+  if (remote.status !== 0) { return (baseRefreshed = 'no origin remote'); }
+  const fetched = run('git', ['fetch', '--quiet', 'origin', 'main'], { timeout: 60 * 1000 });
+  return (baseRefreshed = fetched.status === 0 ? 'origin/main refreshed' : 'origin/main NOT refreshed (fetch failed): "commits" and "affected" may use an old base');
 }
 
 function doctor() {
@@ -130,6 +175,16 @@ function doctor() {
     fail('run from the Repository Manager repository root');
   }
   if (!fs.existsSync(path.join(ROOT, 'node_modules', '.bin', 'tsc'))) { problems.push('node_modules is missing: run npm ci'); }
+  else {
+    const stale = staleInstall();
+    if (stale.length) { problems.push(`node_modules does not match package-lock.json (${stale.length}: ${stale.slice(0, 5).join('; ')}${stale.length > 5 ? '; …' : ''}): run npm ci`); }
+    else { notes.push('node_modules matches package-lock.json'); }
+  }
+  notes.push(refreshBase());
+  for (const area of areas()) {
+    try { if (statesOf(area)) { notes.push(`states: ${area.name} diagram and table agree`); } }
+    catch (error) { problems.push(`${area.name}: ${error.message}`); }
+  }
   const chromium = chromiumPath();
   notes.push(chromium ? `chromium ${chromium}` : 'chromium: not found (the "ui" check will be "not run"; set PLAYWRIGHT_CHROMIUM_PATH)');
   try {
@@ -141,6 +196,7 @@ function doctor() {
   const stampFile = path.join(EVIDENCE, 'build.stamp');
   const stamp = treeStamp();
   const id = newRun();
+  fs.writeFileSync(path.join(EVIDENCE, id, 'fingerprint'), `${stamp}\n`);
   if (!fs.existsSync(stampFile) || fs.readFileSync(stampFile, 'utf8').trim() !== stamp || !fs.existsSync(path.join(ROOT, 'out', 'extension.js'))) {
     const built = capture('doctor-compile', ['npm', 'run', '-s', 'compile']);
     if (built.exitCode !== 0) { fail(`the build failed (see ${built.files[1]})`); }
@@ -157,6 +213,7 @@ function doctor() {
 // ------------------------------------------------------------------------------------ affected
 
 function defaultBase() {
+  refreshBase();
   for (const candidate of ['origin/main', 'main']) {
     const result = run('git', ['merge-base', 'HEAD', candidate]);
     if (result.status === 0) { return result.stdout.trim(); }
@@ -165,18 +222,23 @@ function defaultBase() {
 }
 
 function changedFiles(base) {
+  // A commit range <a>..<b>: the files between the two commits only.
+  if (/\.\./.test(base)) { return git('diff', '--name-only', base).split('\n').filter(Boolean).filter(file => !file.startsWith('.verify/')).sort(); }
   const diff = git('diff', '--name-only', base).split('\n').filter(Boolean);
   const untracked = git('ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean);
   return [...new Set([...diff, ...untracked])].filter(file => !file.startsWith('.verify/')).sort();
 }
 
-/** Areas from the feature index: "- [name](file.md) — owns: `glob`, `glob` — …". */
+/** Areas from the feature index: "- [name](file.md) — owns: `glob`, `glob` — uses: `glob` — …" (uses: is optional). */
 function areas() {
   const text = fs.readFileSync(FEATURES, 'utf8');
   const found = [];
   for (const line of text.split('\n')) {
-    const match = /^- \[([^\]]+)\]\(([^)]+)\) — owns: (.+?) — /.exec(line);
-    if (match) { found.push({ name: match[1], file: match[2], owns: [...match[3].matchAll(/`([^`]+)`/g)].map(item => item[1]) }); }
+    const match = /^- \[([^\]]+)\]\(([^)]+)\) — owns: (.+?)(?: — uses: (.+?))? — /.exec(line);
+    if (match) {
+      const globs = text => [...(text || '').matchAll(/`([^`]+)`/g)].map(item => item[1]);
+      found.push({ name: match[1], file: match[2], owns: globs(match[3]), uses: globs(match[4]) });
+    }
   }
   if (!found.length) { fail(`no areas in ${path.relative(ROOT, FEATURES)}`); }
   return found;
@@ -192,12 +254,16 @@ function affected(base) {
   const all = areas();
   const features = path.relative(ROOT, path.dirname(FEATURES));
   console.log(`base ${/^[0-9a-f]{40}$/.test(base) ? base.slice(0, 12) : base}; ${files.length} changed path${files.length === 1 ? '' : 's'}`);
-  const hit = all.filter(area => files.some(file => matches(file, area.owns)));
-  for (const area of hit) {
+  // An area owning a changed path comes first; an area reached only through uses: is marked "via <path>".
+  for (const area of all.filter(item => files.some(file => matches(file, item.owns)))) {
     const owned = files.filter(file => matches(file, area.owns));
     console.log(`feature: ${features}/${area.file} (${area.name}: ${owned.length} path${owned.length === 1 ? '' : 's'})`);
   }
-  for (const file of files.filter(item => !all.some(area => matches(item, area.owns)))) { console.log(`unmapped: ${file}`); }
+  for (const area of all.filter(item => !files.some(file => matches(file, item.owns)))) {
+    const via = files.filter(file => area.uses.length && matches(file, area.uses));
+    if (via.length) { console.log(`feature: ${features}/${area.file} (${area.name}: via ${via.slice(0, 3).join(', ')}${via.length > 3 ? `, +${via.length - 3} more` : ''})`); }
+  }
+  for (const file of files.filter(item => !all.some(area => matches(item, area.owns) || matches(item, area.uses)))) { console.log(`unmapped: ${file}`); }
   for (const check of CHECKS.filter(item => appliesTo(item, files))) { console.log(`check: ${check.name}${check.required ? '' : ' (optional)'}`); }
   return files;
 }
@@ -228,15 +294,17 @@ function check(names, base) {
   const rows = [];
   for (const item of CHECKS) {
     if (!chosen.includes(item)) {
-      if (files) { rows.push([item.name, 'no', 'not applicable', 'the change touches nothing it covers']); }
+      // Every row of the table is printed: not selected by name is "not requested"; selected by --affected, the change touches nothing it covers.
+      if (names.length) { rows.push([item.name, item.required ? 'yes' : 'no', 'not requested', '']); }
+      else { rows.push([item.name, item.required ? 'yes' : 'no', 'not applicable', 'the change touches nothing it covers']); }
       continue;
     }
     if (item.name === 'commits') {
       const outcome = commitsCheck(base || defaultBase());
-      rows.push([item.name, 'yes', outcome.result, outcome.reason]);
+      rows.push([item.name, item.required ? 'yes' : 'no', outcome.result, outcome.reason]);
       continue;
     }
-    if (!item.command) { rows.push([item.name, 'yes', 'not run', item.passes]); continue; }
+    if (!item.command) { rows.push([item.name, item.required ? 'yes' : 'no', 'not run', item.passes]); continue; }
     const env = { ...process.env };
     if (item.needs === 'chromium') {
       const chromium = chromiumPath();
@@ -258,13 +326,162 @@ function check(names, base) {
       if (!vsix || !fs.existsSync(vsix[1])) { verdict = 'failed'; reason = 'no packaged VSIX reported'; } else { reason = path.relative(ROOT, vsix[1]); }
     }
     if (verdict === 'passed' && item.name === 'unit') {
-      reason = `${(result.stdout.match(/passed|: ok/g) || []).length} suites reported passing`;
+      const skipped = result.stdout.split('\n').filter(line => /\bskipped\b/i.test(line));
+      reason = `${(result.stdout.match(/passed|: ok/g) || []).length} suites reported passing; ${skipped.length} skipped${skipped.length ? `: ${skipped.map(line => line.trim().slice(0, 60)).join(' | ')}` : ''}`;
     }
-    rows.push([item.name, 'yes', verdict, reason || result.files[0]]);
+    rows.push([item.name, item.required ? 'yes' : 'no', verdict, reason || result.files[0]]);
   }
-  console.log('check | applies | result | reason');
+  console.log('check | required | result | reason');
   rows.forEach(row => console.log(row.join(' | ')));
-  if (rows.some(row => row[2] === 'failed')) { process.exit(1); }
+  // A selected required check that did not pass (failed, or not run) fails the command.
+  const chosenNames = chosen.map(item => item.name);
+  if (rows.some(row => chosenNames.includes(row[0]) && (row[2] === 'failed' || (row[1] === 'yes' && row[2] === 'not run')))) { process.exit(1); }
+}
+
+// ------------------------------------------------------------------------------------- states
+
+/** The "## States" section of a feature file: diagram edges, the transition table, Setup and Teardown. Undefined without one. */
+function parseStates(text) {
+  const start = text.search(/^## States\s*$/m);
+  if (start < 0) { return undefined; }
+  const rest = text.slice(start).split('\n').slice(1);
+  const end = rest.findIndex(line => /^## /.test(line));
+  const section = (end < 0 ? rest : rest.slice(0, end)).join('\n');
+  const diagram = /```mermaid\n([\s\S]*?)```/.exec(section);
+  if (!diagram) { throw new Error('## States has no mermaid diagram'); }
+  const edges = [];
+  let begin;
+  for (const line of diagram[1].split('\n').map(item => item.trim()).filter(item => item && item !== 'stateDiagram-v2')) {
+    const match = /^(\[\*\]|\w+)\s*-->\s*(\[\*\]|\w+)(?::\s*(.+))?$/.exec(line);
+    if (!match) { throw new Error(`## States: cannot read the diagram line "${line}"`); }
+    if (match[1] === '[*]') {
+      if (begin) { throw new Error('## States: more than one [*] start'); }
+      begin = match[2];
+      continue;
+    }
+    if (!match[3]) { throw new Error(`## States: the arrow ${match[1]} --> ${match[2]} has no event`); }
+    edges.push({ from: match[1], event: match[3].trim(), to: match[2] });
+  }
+  if (!begin) { throw new Error('## States: no [*] --> <state> start'); }
+  const command = cell => { const match = /^`(.*)`$/.exec(cell.trim()); return match ? match[1].replace(/\\\|/g, '|') : undefined; };
+  const rows = [];
+  for (const line of section.split('\n').filter(item => item.trim().startsWith('|'))) {
+    const cells = line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(item => item.trim());
+    if (cells[0] === 'From' || /^-+$/.test(cells[0])) { continue; }
+    if (cells.length !== 6) { throw new Error(`## States: a table row needs 6 cells: ${line.trim().slice(0, 60)}`); }
+    const drive = command(cells[3]);
+    const check = command(cells[4]);
+    if (!drive || !check) { throw new Error(`## States: Drive and Check must be \`commands\`: ${line.trim().slice(0, 60)}`); }
+    rows.push({ from: cells[0], event: cells[1], to: cells[2], drive, check, source: cells[5], confirmed: /\[confirmed:/.test(cells[5]) });
+  }
+  const key = item => `${item.from} --${item.event}--> ${item.to}`;
+  const inDiagram = new Set(edges.map(key));
+  const inTable = new Set(rows.map(key));
+  const onlyDiagram = [...inDiagram].filter(item => !inTable.has(item));
+  const onlyTable = [...inTable].filter(item => !inDiagram.has(item));
+  if (onlyDiagram.length || onlyTable.length) {
+    throw new Error(`## States: diagram and table list different transitions (diagram only: ${onlyDiagram.join('; ') || 'none'}; table only: ${onlyTable.join('; ') || 'none'})`);
+  }
+  const hook = name => { const match = new RegExp(`^${name}: \`(.+)\`\\s*$`, 'm').exec(section); return match ? match[1] : undefined; };
+  return { begin, rows, setup: hook('Setup'), teardown: hook('Teardown') };
+}
+
+function statesOf(area) {
+  return parseStates(fs.readFileSync(path.join(path.dirname(FEATURES), area.file), 'utf8'));
+}
+
+function mulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function explore(args) {
+  const name = args[0] && !args[0].startsWith('--') ? args[0] : undefined;
+  const option = flag => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined; };
+  if (!name) { fail('usage: explore <area> [--steps N] [--seed S] [--include-observed] [--base REF] [--trust] [--replace]'); }
+  const area = areas().find(item => item.name === name) || fail(`no area "${name}"`);
+  let states;
+  try { states = statesOf(area); } catch (error) { fail(`${name}: ${error.message}`); }
+  if (!states) { fail(`${name} has no ## States: nothing to explore`); }
+  const steps = option('--steps') ? Number(option('--steps')) : 20;
+  const seed = option('--seed') !== undefined ? Number(option('--seed')) : (Date.now() & 0x7fffffff);
+  if (!Number.isInteger(steps) || steps < 1 || !Number.isInteger(seed)) { fail('--steps and --seed are whole numbers'); }
+  const includeObserved = args.includes('--include-observed');
+
+  // 1. Every command of the area is compared with the same file on the base: a new or changed command is not run unasked.
+  const base = option('--base') || 'origin/main';
+  const rel = path.relative(ROOT, path.join(path.dirname(FEATURES), area.file)).split(path.sep).join('/');
+  const known = new Set();
+  const baseText = run('git', ['show', `${base}:${rel}`]);
+  if (baseText.status === 0) {
+    try {
+      const earlier = parseStates(baseText.stdout);
+      if (earlier) { [earlier.setup, earlier.teardown, ...earlier.rows.flatMap(row => [row.drive, row.check])].filter(Boolean).forEach(command => known.add(command)); }
+    } catch { /* an unreadable base counts as no base: every command is new */ }
+  }
+  const commands = [states.setup && ['Setup', states.setup], states.teardown && ['Teardown', states.teardown],
+    ...states.rows.flatMap(row => [['Drive', row.drive], ['Check', row.check]])].filter(Boolean);
+  const changed = [...new Map(commands.filter(([, command]) => !known.has(command)).map(item => [item[1], item])).values()];
+  if (changed.length && !args.includes('--trust')) {
+    console.log(`${changed.length} command${changed.length === 1 ? ' is' : 's are'} new or changed against ${base}; nothing was run. Read them, then run again with --trust:`);
+    changed.forEach(([kind, command]) => console.log(`  ${kind}: ${command}`));
+    process.exit(1);
+  }
+
+  // 2. A folder of its own; the current run is not touched.
+  const dir = path.join(EVIDENCE, `explore-${name}-${seed}`);
+  if (fs.existsSync(dir)) {
+    if (!args.includes('--replace')) { fail(`${path.relative(ROOT, dir)} exists: remove it (verify clean, or delete the folder) or pass --replace`); }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const keep = new Set(['PATH', 'HOME', 'LANG', 'TERM', 'TMPDIR', 'V', 'EXPLORE_DIR']);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => keep.has(key) || key.startsWith('LC_')));
+  env.V = path.relative(ROOT, __filename).split(path.sep).join('/');
+  env.EXPLORE_DIR = dir;
+  const exec = (label, command) => capture(label, ['sh', '-c', command], { env, dir });
+
+  // 3. Setup, then the seeded walk; Teardown always runs.
+  const random = mulberry32(seed);
+  const taken = [];
+  let verdict = 'passed';
+  let suspected = 0;
+  const replay = `node ${env.V} explore ${name} --steps ${steps} --seed ${seed} --replace${includeObserved ? ' --include-observed' : ''} --trust`;
+  console.log(`explore ${name}: seed ${seed}, up to ${steps} steps, evidence ${path.relative(ROOT, dir)}`);
+  try {
+    if (states.setup) {
+      const setup = exec('setup', states.setup);
+      if (setup.exitCode !== 0) { verdict = 'failed'; console.log(`Setup failed (exit ${setup.exitCode}): ${setup.files[1]}`); }
+    }
+    let current = states.begin;
+    for (let step = 1; verdict === 'passed' && step <= steps; step++) {
+      const options = states.rows.filter(row => row.from === current && (row.confirmed || includeObserved));
+      if (!options.length) { console.log(`walk ends: no transition from ${current}`); break; }
+      const row = options[Math.floor(random() * options.length)];
+      const label = `step-${String(step).padStart(2, '0')}`;
+      const drive = exec(`${label}-drive`, row.drive);
+      const check = drive.exitCode === 0 ? exec(`${label}-check`, row.check) : drive;
+      const ok = drive.exitCode === 0 && check.exitCode === 0;
+      taken.push(`${row.from} --${row.event}--> ${row.to}`);
+      console.log(`${label}  ${row.from} --${row.event}--> ${row.to}  ${ok ? 'ok' : (row.confirmed ? 'FAILED' : 'suspected')}${row.confirmed ? '' : ' [observed]'}`);
+      if (!ok) {
+        if (row.confirmed) { verdict = 'failed'; console.log(`  ${drive.exitCode !== 0 ? 'Drive' : 'Check'} exit ${(drive.exitCode !== 0 ? drive : check).exitCode}: ${(drive.exitCode !== 0 ? drive : check).files[1]}`); }
+        else { suspected += 1; console.log('  an [observed] transition failed: reported as suspected, it does not change the exit code; the walk ends here'); break; }
+      }
+      current = row.to;
+      if (current === '[*]') { console.log('walk ends at [*]'); break; }
+    }
+  } finally {
+    if (states.teardown) { exec('teardown', states.teardown); }
+  }
+  console.log(`${verdict}: ${taken.length} step${taken.length === 1 ? '' : 's'}${suspected ? `, ${suspected} suspected` : ''}`);
+  if (verdict === 'failed') { console.log(`replay: ${replay}`); process.exit(1); }
 }
 
 // -------------------------------------------------------------------------------------- report
@@ -273,14 +490,66 @@ function report() {
   const id = currentRun(false);
   if (!id) { fail('no run yet: start with doctor'); }
   const dir = path.join(EVIDENCE, id);
+  const fingerprintFile = path.join(dir, 'fingerprint');
+  const runFingerprint = fs.existsSync(fingerprintFile) ? fs.readFileSync(fingerprintFile, 'utf8').trim() : undefined;
   const records = fs.readdirSync(dir).filter(name => name.endsWith('.json')).sort()
     .map(name => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')));
   console.log(`run ${id}`);
-  console.log('label | command | exit | sha | seconds | files');
+  console.log('label | command | exit | stale | sha | seconds | files');
   for (const record of records) {
-    console.log([record.label, record.command, record.exitCode ?? record.signal, `${record.sha.slice(0, 7)}${record.dirty ? '+dirty' : ''}`, record.seconds,
+    // Stale: the tree changed after doctor started this run, so the capture proves an older tree.
+    const stale = runFingerprint && record.fingerprint ? (record.fingerprint === runFingerprint ? 'no' : 'STALE') : 'unknown';
+    console.log([record.label, record.command, record.exitCode ?? record.signal, stale, `${record.sha.slice(0, 7)}${record.dirty ? '+dirty' : ''}`, record.seconds,
       `.verify/${id}/${record.label}.out .verify/${id}/${record.label}.err`].join(' | '));
   }
+}
+
+function clean(args) {
+  const at = args.indexOf('--keep');
+  const keep = at >= 0 ? Number(args[at + 1]) : 5;
+  if (!Number.isInteger(keep) || keep < 0) { fail('usage: clean [--keep <n>] [--yes]'); }
+  const current = currentRun(false);
+  const runs = fs.existsSync(EVIDENCE) ? fs.readdirSync(EVIDENCE).filter(name => fs.statSync(path.join(EVIDENCE, name)).isDirectory()).sort() : [];
+  const doomed = runs.slice(0, Math.max(0, runs.length - keep)).filter(name => name !== current);
+  for (const name of doomed) {
+    // This CLI starts nothing, but a run folder that records a process is never deleted from under it.
+    if (fs.existsSync(path.join(EVIDENCE, name, 'start.pid'))) { fail(`refusing: .verify/${name} still records a started process`); }
+  }
+  if (!doomed.length) { console.log(`nothing to delete: ${runs.length} run folder${runs.length === 1 ? '' : 's'}, keeping the newest ${keep} and the current run`); return; }
+  console.log(`${args.includes('--yes') ? 'deleting' : 'would delete'} ${doomed.length} run folder${doomed.length === 1 ? '' : 's'}:`);
+  for (const name of doomed) {
+    console.log(`  .verify/${name}`);
+    if (args.includes('--yes')) { fs.rmSync(path.join(EVIDENCE, name), { recursive: true, force: true }); }
+  }
+  if (!args.includes('--yes')) { console.log('nothing deleted: ask the user about this list, then run again with --yes'); }
+}
+
+/** A screenshot of <url> with the repository's own Playwright, else a Chrome or Chromium on PATH; exit 3 and "not run" when neither yields a PNG. */
+function screenshot(label, url) {
+  if (!/^[\w.-]+$/.test(label)) { fail(`"${label}" is not a label (letters, digits, . _ -)`); }
+  const id = currentRun();
+  const file = path.join(EVIDENCE, id, `${label}.png`);
+  const isPng = () => { try { return fs.readFileSync(file).subarray(0, 4).toString('hex') === '89504e47'; } catch { return false; } };
+  const reasons = [];
+  const chromium = chromiumPath();
+  const script = 'const { chromium } = require("playwright-core"); (async () => { const browser = await chromium.launch({ executablePath: process.env.SHOT_CHROMIUM, args: ["--no-sandbox"] });'
+    + ' const page = await browser.newPage({ viewport: { width: 1280, height: 800 } }); await page.goto(process.env.SHOT_URL); await page.screenshot({ path: process.env.SHOT_FILE, fullPage: true }); await browser.close(); })();';
+  if (fs.existsSync(path.join(ROOT, 'node_modules', 'playwright-core')) && chromium) {
+    const result = run('node', ['-e', script], { env: { ...process.env, SHOT_URL: url, SHOT_FILE: file, SHOT_CHROMIUM: chromium }, timeout: 120000 });
+    if (result.status === 0 && isPng()) { console.log(`${label}: screenshot of ${url} -> .verify/${id}/${label}.png (playwright-core)`); return; }
+    reasons.push(`playwright-core failed: ${(result.stderr || '').trim().split('\n')[0] || 'no image'}`);
+  } else { reasons.push(chromium ? 'playwright-core is not installed' : 'no Chromium for playwright-core'); }
+  let onPath = 0;
+  for (const binary of ['google-chrome', 'chromium', 'chromium-browser']) {
+    if (run('which', [binary]).status !== 0) { continue; }
+    onPath += 1;
+    const result = run(binary, ['--headless', '--no-sandbox', `--screenshot=${file}`, '--window-size=1280,800', url], { timeout: 120000 });
+    if (result.status === 0 && isPng()) { console.log(`${label}: screenshot of ${url} -> .verify/${id}/${label}.png (${binary})`); return; }
+    reasons.push(`${binary} failed: ${(result.stderr || '').trim().split('\n').pop() || 'no image'}`);
+  }
+  if (!onPath) { reasons.push('no google-chrome, chromium or chromium-browser on PATH'); }
+  process.stderr.write(`not run: no screenshot (${reasons.join('; ')})\n`);
+  process.exit(3);
 }
 
 // ---------------------------------------------------------------------------------------- main
@@ -293,6 +562,7 @@ try {
       // A VS Code extension: nothing to start here. Live checks run in VS Code, by a person (SKILL.md, "Driving it").
       console.log('not applicable: the extension runs inside VS Code; nothing is started. Install the VSIX from "check package" in VS Code for a live check.');
       break;
+    case 'url': console.log('not applicable: the extension has no server and no URL; webviews are loaded from files by the UI tests.'); break;
     case 'stop': console.log('not applicable: start starts nothing.'); break;
     case 'affected': affected(rest[0] || defaultBase()); break;
     case 'check': {
@@ -303,6 +573,11 @@ try {
       break;
     }
     case 'capture': {
+      if (rest[1] === '--screenshot') {
+        if (!rest[2]) { fail('usage: capture <label> --screenshot <url>'); }
+        screenshot(rest[0], rest[2]);
+        break;
+      }
       const dash = rest.indexOf('--');
       if (dash !== 1 || rest.length < 3) { fail('usage: capture <label> -- <command...>'); }
       const result = capture(rest[0], rest.slice(2));
@@ -311,7 +586,9 @@ try {
       break;
     }
     case 'report': report(); break;
-    default: fail('usage: doctor | start | stop | affected [<base>] | check [<name>...] [--affected <base>] | capture <label> -- <command...> | report');
+    case 'clean': clean(rest); break;
+    case 'explore': explore(rest); break;
+    default: fail('usage: doctor | start | url | stop | affected [<base> | <a>..<b>] | check [<name>...] [--affected <base>] | capture <label> -- <command...> | capture <label> --screenshot <url> | report | clean [--keep <n>] [--yes] | explore <area> [--steps N] [--seed S] [--include-observed] [--base REF] [--trust] [--replace]');
   }
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));

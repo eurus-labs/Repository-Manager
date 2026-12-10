@@ -489,7 +489,7 @@ The person approves or stops the run. A workflow cannot turn these gates off.
 - `log.jsonl`: start, nodes, model calls, waits, approvals and the finish;
 - `workflow.json`, the workflow as it started.
 
-A waiting run goes on after a restart. The run also records the file's hash and version. A cancelled run does not: Cancel ends it for good, and stopping at a gate is how to pause (decided 2026-11-09).
+A waiting run goes on after a restart. The run also records the file's hash and version. A cancelled run does not: it is not resumed after a restart, and stopping at a gate is how to pause (decided 2026-11-09). Since 3.15.0 a stopped or failed run can be taken up again with Retry or Skip on the step it ended at (plan 11, below).
 
 **Steps:**
 
